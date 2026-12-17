@@ -14,8 +14,8 @@
 #
 # RADIANCE_DS41_CHAIN=1 (set below) lets the GGUF decode GEMVs chain with the step's other launches
 # (stock libr4d's opt-in for these rows, which this pack's rows follow). The output is bit-identical
-# with and without it; on Mistral-7B Q4_K_M decode measured 114.7 tok/s against 109.4 without
-# (README, source [1]). The port is bound to 127.0.0.1.
+# with and without it, re-checked on this release; on Mistral-7B Q4_K_M decode measured 114.8 tok/s
+# against 109.4 without (README, source [4]). The port is bound to 127.0.0.1.
 set -eu
 PACK=$(cd "${1:?usage: serve-docker.sh PACK_DIR MODELS_DIR CONTAINER.rad [PORT]}" && pwd)
 MODELS=$(cd "${2:?models directory}" && pwd)

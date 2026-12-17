@@ -1,8 +1,7 @@
 # radiance-gguf-pack: run a llama.cpp GGUF as it is on stock Radiance
 
 > DRAFT for 2.10.1-r0.1.0 (Radiance 2.10.1, the pack's release 0.1.0), not released. Every
-> figure below names its source. Rows marked "pending" are filled from the pack's own card run
-> (queue packrel) before release.
+> figure below names its source.
 
 These are plugins for **unmodified stock [Radiance](https://codeberg.org/StillDeadcode/radiance)
 2.10.1** (`stilldeadcode/radiance:2.10.1`, plugin ABI 51) on an AMD RDNA4 card (gfx1201). You mount
@@ -42,9 +41,9 @@ at 61fd4167, sha256 `1270d22c...e562b6`)
 
 | row | weights | decode tok/s | vs llama.cpp HIP: top-1, KL | vs the BF16 original: top-1, KL | source |
 |---|---|---|---|---|---|
-| llama.cpp HIP (1f48d0c2) | the GGUF | 105.4 / 105.2 | (reference) | 95.3%, 0.0116 | [1], [2] |
-| Radiance + this pack | the GGUF, as stored | 114.7 / 114.7 (1.09x) | 99.51% (1019/1024), 0.000273 | not measured | [1] |
-| Radiance + this pack, on the stock image | the GGUF, as stored | pending | pending | - | [4] |
+| llama.cpp HIP (1f48d0c2) | the GGUF | 104.9 / 105.0 | (reference) | 95.3%, 0.0116 | speed [4], vs BF16 [2] |
+| **stock Radiance 2.10.1 + this pack** | the GGUF, as stored | **114.8 / 114.6 (1.09x)** | 99.51% (1019/1024), 0.000273 | not measured | [4] |
+| the fork build the pack's code comes from | the GGUF, as stored | 114.7 / 114.8 | logprobs bit-equal to the row above (1024/1024) | - | [4] |
 | Radiance, native 4-bit from BF16, no calibration (no pack) | re-quantised | 141.4 / 141.4 (1.36x llama.cpp's 104.3 in that session) | - | 93.0%, 0.0320 | [2] |
 
 **Llama-3.2-1B-Instruct Q4_K_M** ([unsloth/Llama-3.2-1B-Instruct-GGUF](https://huggingface.co/unsloth/Llama-3.2-1B-Instruct-GGUF)
@@ -52,38 +51,40 @@ at b69aef11, sha256 `3f5a2242...62dcc1`)
 
 | row | weights | decode tok/s | vs llama.cpp HIP: top-1, KL | source |
 |---|---|---|---|---|
-| llama.cpp HIP (1f48d0c2) | the GGUF | 333.9 / 334.5 | (reference) | [1] |
-| Radiance + this pack | the GGUF, as stored | 446.8 / 448.2 (1.34x) | 98.93% (1013/1024), 0.000320 | [1] |
-| Radiance + this pack, on the stock image | the GGUF, as stored | pending | pending | [4] |
+| llama.cpp HIP (1f48d0c2) | the GGUF | 338.0 / 338.4 | (reference) | [4] |
+| **stock Radiance 2.10.1 + this pack** | the GGUF, as stored | **447.7 / 448.3 (1.32x)** | 98.93% (1013/1024), 0.000320 | [4] |
+| the fork build the pack's code comes from | the GGUF, as stored | 448.2 / 447.7 | logprobs bit-equal to the row above (1024/1024) | [4] |
 
 How to read this:
 
 - The exact rows are as close to llama.cpp HIP as two correct implementations get: KL about
-  0.0003, and on Llama-3.2-1B 9 of the 11 top-1 misses are near-ties (top-2 gap under 0.1 nats).
-  That is parity with **llama.cpp HIP**. llama.cpp's Vulkan backend has not been measured on these
-  files.
+  0.0003, and the top-1 misses are near-ties: on Mistral-7B all 5 have a top-2 gap under 0.1
+  nats, on Llama-3.2-1B 9 of the 11 [4]. That is parity with **llama.cpp HIP**. llama.cpp's
+  Vulkan backend has not been measured on these files.
 - The native 4-bit row is faster but further from the original weights than the GGUF itself
   (KL 0.0320 against 0.0116). That row uses plain rounding with no calibration; Radiance's GPTQ
   recipes were not run on this model.
-- "Radiance + this pack" in [1] was measured on the fork build the pack's code comes from
-  (`sage/radiance:2.10.1-gexact-z1`, branch up2101-gguf-exact-speed at e98236e8), with
-  `RADIANCE_DS41_CHAIN=1` (see "Serve" below). The pending rows are
-  the same measurement on the stock image with the pack mounted, plus a bit-for-bit comparison
-  with that fork build. The containers stock `rad-convert` writes through this pack hold the same
-  weight bytes as the fork build's, plane for plane, for both files [5].
+- The pack rows are the unmodified image `stilldeadcode/radiance:2.10.1` with this release mounted
+  (the plugins' sha256s are listed in [4]), with `RADIANCE_DS41_CHAIN=1` (see "Serve" below).
+  Their greedy text and top-10 logprobs are bit-equal, at 1024 of 1024 positions, to the fork build
+  the pack's code comes from (`sage/radiance:2.10.1-gexact-z1`, branch up2101-gguf-exact-speed at
+  e98236e8) [4]. The containers stock `rad-convert` writes through this pack hold the same weight
+  bytes as that build's, plane for plane [5].
 
 Sources (raw logs on the measuring machine; to be published beside the release):
 
-1. `radiance-gguf/v210/gllama/card7/RESULTS.md`, queue gllama7d: speed in `card7/d/*-speed.txt`
-   (arms in `card7/d/arms.tsv`), fidelity in `card7/d/cmp/`, cmp_engines.py `--force`. Output
-   with and without `RADIANCE_DS41_CHAIN=1`: queue gllama7a, `card7/a/ident.txt`.
+1. `radiance-gguf/v210/gllama/card7/RESULTS.md`: the fork build's own runs; output with and
+   without `RADIANCE_DS41_CHAIN=1` on an earlier fork build in queue gllama7a
+   (`card7/a/ident.txt`).
 2. `radiance-gguf/v210/gllama/card6/RESULTS.md`: rows against the BF16 release (HF rev
    c170c708), served by stock `llama_fp8` from `rad-convert` with no recipe.
 3. `radiance-gguf/v210/gllama/card3/RESULTS.md`: the native 4-bit lane converted from the GGUF
    (140.0 / 139.7 tok/s, 93.3% top-1 against llama.cpp): faster than llama.cpp, but a second
    rounding of the weights.
-4. `radiance-gguf/pack/card/RESULTS-queue.md` (queue packrel), pending.
-   It also compares the output with and without `RADIANCE_DS41_CHAIN=1` on the stock image.
+4. `radiance-gguf/pack/card/RESULTS-queue.md`, queue packrel (2026-12-17, this release's
+   plugins, sha256s at its top): speed in `card/*-speed.txt` (arms in `card/arms.tsv`), identity
+   in `card/ident.txt` (ident.py, 16 prompts x 64 tokens), fidelity in `card/cmp/`
+   (cmp_engines.py `--force`), kernel selection in `card/*-server.log`.
 5. `radiance-gguf/pack/host/`: `host-tests.log`, `planes-*.txt` (`rad-info --planes` of both
    containers, each plane's bytes hashed and compared by name).
 
@@ -126,9 +127,9 @@ release 0.1.0 of the pack, for Radiance 2.10.1. It is built and tested against t
 `examples/serve-docker.sh PACK_DIR MODELS_DIR CONTAINER.rad [PORT]` runs the stock image with the
 pack mounted, on one card, bound to 127.0.0.1. It sets `RADIANCE_DS41_CHAIN=1`, which lets the
 GGUF decode kernels chain with the rest of the step. The output is bit-identical with and without
-it (greedy text and top-10 logprobs equal at 1024 of 1024 positions on an earlier fork build [1];
-[4] repeats the check on this release), and on Mistral-7B decode measured 114.7 tok/s with it
-against 109.4 without [1].
+it: greedy text and top-10 logprobs equal at 1024 of 1024 positions on both models, re-checked on
+this release [4] (first seen on an earlier fork build [1]). Decode measured 114.8 tok/s with it
+against 109.4 without on Mistral-7B, and 447.7 against 406.8 on Llama-3.2-1B [4].
 
 ## Convert
 
@@ -162,13 +163,16 @@ It runs `rad-convert` in the stock image (`--docker`, the default) or from your 
   plan (`exact as the file holds them`, `cast`). A tensor that cannot be served as stored is
   refused, not silently converted.
 - **Speed:** exact serving can be slower than a native container. On Mistral-7B, native 4-bit
-  without calibration decodes at 141.4 tok/s against 114.7 for the exact GGUF (table above). Only
+  without calibration decodes at 141.4 tok/s [2] against 114.8 for the exact GGUF [4] (separate
+  sessions; llama.cpp gave 104.3 and 104.9 in them). Only
   one-request decode has been measured. Prefill, batching and long context have not.
 - **Hardware:** gfx1201 (RDNA4), one card (`tp: 1`). The kernel library declines other cards. The
   host library serves the same types on the CPU backend, slowly.
-- **Selection:** with the pack mounted ahead of the image's directory, its kernel library is
-  meant to take the GGUF-block ops on the card, for any model, stock's own included (pending: the
-  card run's `kernel selection` line). A `kernels:` list without `ggx_r4d` keeps stock's rows.
+- **Selection:** with the pack mounted ahead of the image's directory, its kernel library comes
+  before stock's for the GGUF block ops on the card. In [4] it served 322 op bands of Mistral-7B's
+  graph and 162 of Llama-3.2-1B's (stock libr4d and libgeneric served the rest), and the output
+  matched the fork build bit for bit. Stock's own GGUF containers would get it first too; that has
+  not been tested. A `kernels:` list without `ggx_r4d` keeps stock's rows.
 
 ## Build from source
 
