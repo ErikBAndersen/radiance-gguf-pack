@@ -15,15 +15,16 @@
  * ============================== WHAT IT SERVES ==============================
  *
  * A llama.cpp GGUF of architecture `qwen3` (dense Qwen3) or `llama` (LlamaForCausalLM and its
- * derivatives: SmolLM2, Llama 3.x without frequency scaling, Mistral 7B), in llama.cpp's tensor
- * names. The graph is llama.cpp's src/models/qwen3.cpp and src/models/llama.cpp:
+ * derivatives: SmolLM2, Llama 3.x, Mistral 7B), in llama.cpp's tensor names. The graph is
+ * llama.cpp's src/models/qwen3.cpp and src/models/llama.cpp:
  *
  *   x = token_embd[ids]
  *   each layer   h = rmsnorm(x) * attn_norm;   q | k | v = h . attn_q | attn_k | attn_v
  *                qwen3: q = rope(rmsnorm_head(q) * attn_q_norm), k likewise (NeoX pairs)
  *                llama: q = rope(q), k = rope(k), adjacent pairs (llama.cpp's LLAMA_ROPE_TYPE_NORM:
  *                       its converter permutes q's and k's rows for it, so the rows are read as
- *                       stored with AttnQ's mode "gptj")
+ *                       stored with AttnQ's mode "gptj"), with Llama 3's frequency scaling where
+ *                       the file has rope_freqs.weight (below)
  *                x += attention(q, k, v) . attn_output
  *                h = rmsnorm(x) * ffn_norm;   x += (silu(h . ffn_gate) * (h . ffn_up)) . ffn_down
  *   logits = (rmsnorm(x) * output_norm) . output        (token_embd where the file has none)
@@ -50,8 +51,14 @@
  *     has output.weight, attn_qkv, biases or rope_freqs is asked through probe name maps
  *     (rad_weight_encoding answers RAD_E_NOTFOUND for a tensor the file lacks), as stock inkling2
  *     probes its checkpoint prefix.
- *   - The reader's refusals (keys and values of two widths, a partial rotary, biases, Llama 3's
- *     rope_freqs.weight) are made here, by name, before anything is declared.
+ *   - The reader's refusals (keys and values of two widths, a partial rotary, biases) are made
+ *     here, by name, before anything is declared.
+ *   - Llama 3's rope_freqs.weight (the series' llama reader, 1ecb53ae, turned it into rope_scaling
+ *     llama3 keys): a plugin cannot read a tensor's values at declare, so the pack's converter
+ *     (tools/gguf-exact-convert.py) recovers the four parameters from the tensor, checks every
+ *     entry recomputes from them within 1e-5, and passes them to stock rad-convert as --set
+ *     rope_scaling.*. This plugin serves them (yarn_from's llama3_ok, vendored from 96c45390) and
+ *     refuses a file with rope_freqs.weight and no such keys, or keys and no tensor.
  *   - rad_decl_dtype_wanted (K5, an ABI function stock does not export; dlopen with RTLD_NOW would
  *     fail on it): an F16 or F32 token table is refused naming the recipe rule that stores it
  *     (`cast dtype=bf16`), which is what the series' auto-cast would have written.
@@ -64,17 +71,23 @@
  * A linear in a GGUF block type is stock LinearQ's ggml branch (gemm_nt_ggml over the bf16
  * activation); the token table and the head in one are read by embed_lookup_ggml and
  * logits_gemm_ggml. Stock rad-convert imports a GGUF tensor as its planes without a recipe for
- * Q8_0, Q4_K, Q6_K, IQ2_XXS and Q5_1, and stock's kernels relayout and read q8_0, q5_K, q6_K,
- * iq4_nl, iq2_xxs, iq3_xxs and iq1_s (libr4d on a card, libavx and libref on the host). With the
- * stock libquant definitions compiled in, the types served end to end with this plugin alone are
- * therefore q8_0, q6_K and iq2_xxs: llama.cpp's Q8_0 and Q6_K files of small models whose width
- * is not a multiple of 256 (their K-quant tensors fall back to q8_0). Every other block type is
- * refused at declare, naming the tensor, its type and what is missing (a kernel library of the
- * pack, or the pack's importing quantiser), never read as something else.
+ * Q8_0, Q4_K, Q6_K, IQ2_XXS and Q5_1 (core/format/checkpoint.cpp, ggml_plane_encoding); this
+ * plugin compiles in the series' K1 libquant (pack/vendor/libquant), whose pack_of rebuilds those
+ * and K1's other types from their planes, so ggml_type_of names them all. What a file needs, then:
+ * every linear and vocabulary edge in one of those five types (or bf16), norms f32. llama.cpp's
+ * Q8_0, Q6_K and Q4_K_M files of models whose widths are multiples of 256 qualify; a type stock
+ * rad-convert imports only through a recipe rule (q5_0, q5_K, q4_0, ...) is refused at declare,
+ * naming the tensor and its type, never read as something else.
  *
- * A fused projection is read as one weight only when its parts share a block type (the stock core
- * joins only those); a Q4_K_M-style mix of types inside q|k|v is refused by name here. The series'
- * part-by-part read (K7, arch/common/rad_linear.h) is a header change the pack can vendor later.
+ * A fused projection whose parts share a block type is read as one weight (the stock core joins
+ * only those). A Q4_K_M-style mix of types inside q|k|v or gate|up (attn_v at q6_K beside q4_K q
+ * and k) is read part by part, `<base>.part<i>.weight`, each by a gemm_nt_ggml of its own into its
+ * columns of the output: the series' K7 (926954e6) in LinearQ, vendored in
+ * pack/vendor/radiance/arch/rad_linear.h.
+ *
+ * On a card, the pack's device library ggx_r4d (pack/kernels/ggx_r4d: the series' libr4d GGUF
+ * block rows, K1 + K2) reads every type above and the rest of K1's; on the host, stock libavx and
+ * libref read stock's types and the pack's ggx_host K1's.
  *
  * Not served: an embedding or reranking GGUF (pooling_type), MoE files, speculation.
  */
@@ -322,14 +335,14 @@ static int check_linear(RadBuilder* b, Names& nm, bool from_file, const char* ta
     }
     const char* any = ggml_any_type_of(e);
     if (any)
-        fprintf(stderr, "radiance: gguf_exact: %s is GGUF %s, which neither stock 2.10.1 (q8_0, "
-                        "q5_K, q6_K, iq4_nl, iq2_xxs, iq3_xxs, iq1_s) nor this pack's ggx_host "
-                        "(K1's types) rebuilds from its planes\n", ckpt, any);
+        fprintf(stderr, "radiance: gguf_exact: %s is GGUF %s, which this plugin's libquant "
+                        "cannot rebuild from its planes (no pack function for the type)\n",
+                ckpt, any);
     else
         fprintf(stderr, "radiance: gguf_exact: %s is stored as %s, neither llama.cpp's blocks as "
                         "the file holds them nor bf16; an exact container keeps every linear as "
-                        "the file's blocks (a GGUF type stock rad-convert does not import without "
-                        "a recipe needs the pack's importing quantiser)\n",
+                        "the file's blocks (a GGUF type stock rad-convert imports only through "
+                        "a recipe rule is not served by this release)\n",
                 ckpt, enc_words(e).c_str());
     return RAD_E_DTYPE;
 }
@@ -410,10 +423,27 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
                 return RAD_E_UNSUPPORTED;
             }
         }
-        if (file_has(b, nm, "rope_freqs", "rope_freqs.weight")) {
+        /* Llama 3's frequency scaling: the file holds it as rope_freqs.weight, whose values a
+         * plugin cannot read at declare; tools/gguf-exact-convert.py recovers the four llama3
+         * parameters from it, checks them entry for entry and states them with --set
+         * rope_scaling.*. Served only with both, so a file is never served unscaled and keys
+         * never scale a file that has no tensor. */
+        const bool freqs = file_has(b, nm, "rope_freqs", "rope_freqs.weight");
+        const char* rt = rad_meta_gets(meta, "rope_scaling.rope_type", nullptr);
+        if (!rt) rt = rad_meta_gets(meta, "rope_scaling.type", nullptr);
+        const bool l3 = rt && !std::strcmp(rt, "llama3");
+        if (freqs && !(m.llama && l3)) {
             fprintf(stderr, "radiance: gguf_exact: the file stores Llama 3's frequency scaling "
-                            "as rope_freqs.weight; stock 2.10.1's yarn_from refuses rope_type "
-                            "llama3, so the file is refused rather than served unscaled\n");
+                            "as rope_freqs.weight and the conversion states no rope_scaling "
+                            "llama3; convert with the pack's tools/gguf-exact-convert.py, which "
+                            "recovers the four parameters from the tensor and passes them as "
+                            "--set rope_scaling.*, so the file is not served unscaled\n");
+            return RAD_E_UNSUPPORTED;
+        }
+        if (l3 && !freqs) {
+            fprintf(stderr, "radiance: gguf_exact: the conversion states rope_scaling llama3 and "
+                            "the file has no rope_freqs.weight, which llama.cpp would read; the "
+                            "file is not served with a scaling llama.cpp does not apply\n");
             return RAD_E_UNSUPPORTED;
         }
         if (m.llama && file_has(b, nm, "blk.0.attn_q_norm", "blk.0.attn_q_norm.weight")) {
@@ -431,7 +461,9 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
                 (long long)g.head_dim);
         return RAD_E_INVAL;
     }
-    RAD_ARCH_TRY(yarn_from(g, meta, "", m.n_rot));
+    /* llama3 only for llama (yarn_from's llama3_ok, vendored from the series' 96c45390): a
+     * container keeps the rope_scaling keys its conversion stated. */
+    RAD_ARCH_TRY(yarn_from(g, meta, "", m.n_rot, /*llama3_ok=*/m.llama));
 
     /* ---- the KV cache. One group: every layer is full attention. */
     RadKVGroupDecl fd{};
@@ -489,7 +521,7 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
     MlpQ::Wire mw{};
     mw.x = m.b_x; mw.h = m.a_h; mw.gate_up = m.b_gate_up; mw.ffn = m.a_ffn;
 
-    int64_t n_ggml = 0, n_bf16 = 0;
+    int64_t n_ggml = 0, n_bf16 = 0, n_mixed = 0;
     std::set<std::string> types;
     m.layers.resize((size_t)g.n_layer);
     for (int64_t l = 0; l < g.n_layer; ++l) {
@@ -503,14 +535,27 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
         const char* o_t = nullptr;
         const char* d_t = nullptr;
         if (!m.from_file) {
-            /* A container holds q|k|v and gate|up as the one weight each that was declared. */
+            /* A container holds q|k|v and gate|up as the one weight each that was declared, or,
+             * where the file's parts differ in type, as <base>.part<i>.weight (LinearQ's parts). */
             const char* t = nullptr;
-            RAD_ARCH_TRY(check_linear(b, nm, false, nullptr,
-                                      nm.f("blk.%lld.attn_qkv.weight", ll), &t));
-            qkv.push_back({ "attn_qkv", t });
-            RAD_ARCH_TRY(check_linear(b, nm, false, nullptr,
-                                      nm.f("blk.%lld.ffn_gate_up.weight", ll), &t));
-            gu.push_back({ "ffn_gate_up", t });
+            for (const char* base : { "attn_qkv", "ffn_gate_up" }) {
+                std::vector<Part>& grp = !std::strcmp(base, "attn_qkv") ? qkv : gu;
+                const std::string whole = nm.f("blk.%lld.%s.weight", ll, base);
+                RadEncoding e{};
+                if (rad_weight_encoding(b, whole.c_str(), &e, nullptr, nullptr) != RAD_E_NOTFOUND) {
+                    RAD_ARCH_TRY(check_linear(b, nm, false, nullptr, whole.c_str(), &t));
+                    grp.push_back({ base, t });
+                    continue;
+                }
+                for (int i = 0; i < 8; ++i) {
+                    const std::string pn = nm.f("blk.%lld.%s.part%d.weight", ll, base, i);
+                    if (i > 0 &&
+                        rad_weight_encoding(b, pn.c_str(), &e, nullptr, nullptr) == RAD_E_NOTFOUND)
+                        break;
+                    RAD_ARCH_TRY(check_linear(b, nm, false, nullptr, pn.c_str(), &t));
+                    grp.push_back({ base, t });
+                }
+            }
             RAD_ARCH_TRY(check_linear(b, nm, false, nullptr,
                                       nm.f("blk.%lld.attn_output.weight", ll), &o_t));
             RAD_ARCH_TRY(check_linear(b, nm, false, nullptr,
@@ -541,18 +586,21 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
                                       nm.ckpt("blk.%lld.ffn_down.weight", ll), &d_t));
         }
         for (const std::vector<Part>* grp : { &qkv, &gu }) {
-            for (const Part& p : *grp)
-                if (std::strcmp(p.t, grp->front().t)) {
-                    std::string mix;
-                    for (const Part& q : *grp)
-                        mix += (mix.empty() ? "" : ", ") + std::string(q.tag) + " " + q.t;
-                    fprintf(stderr, "radiance: gguf_exact: layer %lld reads %s as one projection "
-                                    "and the file stores its parts at different types (%s); the "
-                                    "stock core joins only parts of one type, and the series' "
-                                    "part-by-part read (K7) is not in this pack yet\n",
-                            ll, grp == &qkv ? "q|k|v" : "gate|up", mix.c_str());
-                    return RAD_E_UNSUPPORTED;
-                }
+            bool mixed = false;
+            for (const Part& p : *grp) mixed |= std::strcmp(p.t, grp->front().t) != 0;
+            if (mixed) {
+                /* LinearQ reads them part by part (a gemm_nt_ggml a part); a bf16 part beside
+                 * blocks has no such read. */
+                for (const Part& p : *grp)
+                    if (!std::strcmp(p.t, "bf16")) {
+                        fprintf(stderr, "radiance: gguf_exact: layer %lld stores %s of %s as bf16 "
+                                        "beside GGUF blocks; parts of different types are read "
+                                        "only as GGUF blocks\n", ll, p.tag,
+                                grp == &qkv ? "q|k|v" : "gate|up");
+                        return RAD_E_UNSUPPORTED;
+                    }
+                ++n_mixed;
+            }
             for (const Part& p : *grp) {
                 (std::strcmp(p.t, "bf16") ? n_ggml : n_bf16)++;
                 types.insert(p.t);
@@ -581,8 +629,15 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
             RAD_ARCH_TRY(lay.attn.qkv.probe(b, nm, g, nm.f("blk.%lld.attn_qkv", ll),
                                             { nm.ckpt("blk.%lld.attn_qkv.weight", ll) }));
         RAD_ARCH_TRY(rad_bind_layer_kv(b, (int)l, m.kv_full));
+        /* llama folds each residual add into the norm after it (NormQuant's add_norm, the
+         * series' e98236e8, vendored in rad_linear.h: one add_rmsnorm launch where a library
+         * serves it, stock libgeneric's add_rmsnorm_bf16 byte-identical to the add and the norm):
+         * a block's delta stays in h and the next block's norm adds it into x; the last
+         * feed-forward adds its own, for the final norm. qwen3 is unchanged. */
+        const bool fold = m.llama;
+        lay.attn.nq_h.add_norm = lay.mlp.nq_h.add_norm = fold;
         RAD_ARCH_TRY(lay.attn.declare(b, nm, g, (int)l, m.kv_full, m.n_rot, aw, as,
-                                      false, true, kArNone, false));
+                                      fold && l > 0, !fold, kArNone, false));
 
         MlpQ::Src ms{};
         ms.norm = nm.ckpt("blk.%lld.ffn_norm.weight", ll);
@@ -591,7 +646,8 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
         ms.down = nm.ckpt("blk.%lld.ffn_down.weight", ll);
         /* The product in its bf16 plane, which the down projection reads. */
         lay.mlp.gq_ffn.silu_only = true;
-        RAD_ARCH_TRY(lay.mlp.declare(b, nm, g, (int)l, mw, ms, false, true, kArNone, false));
+        RAD_ARCH_TRY(lay.mlp.declare(b, nm, g, (int)l, mw, ms, fold,
+                                     !fold || l == g.n_layer - 1, kArNone, false));
     }
 
     m.op_final_norm = rw(b, RAD_OP(b, "rmsnorm",
@@ -627,12 +683,16 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
              (long long)g.n_head, (long long)g.n_head_kv, (long long)g.head_dim,
              m.llama ? "no head norms" : "per-head q/k norms",
              m.llama ? "GPT-J (adjacent pairs)" : "NeoX", (double)g.theta,
-             g.yarn.factor != 0.0f ? " with static YaRN" : "", (long long)g.n_ff,
+             g.yarn.factor != 0.0f    ? " with static YaRN"
+             : g.llama3.factor != 0.0f ? " with Llama 3 frequency scaling"
+                                       : "",
+             (long long)g.n_ff,
              (long long)g.vocab_off, (long long)(g.vocab_off + g.n_vocab));
     rad_note(b, "gguf_exact: %lld linears read from the file's blocks by gemm_nt_ggml, %lld bf16 "
-                "(types: %s)%s; the token table %s, the head %s%s; norms as stored (wadd 0)",
+                "(types: %s)%s%s; the token table %s, the head %s%s; norms as stored (wadd 0)",
              (long long)n_ggml, (long long)n_bf16, tl.c_str(),
              m.fused_qkv ? "; q|k|v the file's fused attn_qkv" : "",
+             n_mixed ? "; projections of mixed types read part by part" : "",
              m.tok_ggml ? m.tok_ggml : "bf16", m.head_ggml ? m.head_ggml : "bf16",
              !m.from_file ? " (from the container)" : m.tied ? " (tied: the token table)" : "");
     return RAD_OK;
@@ -661,10 +721,15 @@ static void step(RadCtx* c, const RadBatch* batch) {
     }
 }
 
-/* No draft head: a GGUF of these architectures carries none. */
+/* No draft head: a GGUF of these architectures carries none. A llama file chains its launches
+ * (RAD_CHAIN_ALWAYS; the series' ad595823): stock libgeneric's norms, adds, rotary, cache store and
+ * SwiGLU product and stock libr4d's decode attention have chained forms, and the pack's ggx_r4d
+ * GGUF rows join them under RADIANCE_DS41_CHAIN=1, as libr4d's do. Measured in the fork on one
+ * R9700 with logits bit-equal to the unchained step. qwen3 keeps the barrier until measured. */
 static int probe(const RadModelMeta* meta, RadArchProbe* out) {
     if (!meta || !out) return RAD_E_INVAL;
     out->draft_depth = 0;
+    if (meta->arch_id && !std::strcmp(meta->arch_id, "llama")) out->chain_pays = RAD_CHAIN_ALWAYS;
     return RAD_OK;
 }
 
@@ -675,7 +740,7 @@ RAD_ARCH_MULTI_INSTANCE()
 RAD_ARCH_PROBE(gguf_exact)
 /* Only our own descriptor, never a stock one and never an import: a container is ours because
  * rad-convert was told so (--set quantization_config.quant_method=gguf_exact). */
-RAD_ARCH_PLUGIN_CLAIMS(gguf_exact, "0.1.0",
+RAD_ARCH_PLUGIN_CLAIMS(gguf_exact, GGUF_PACK_VERSION,
                        "llama.cpp GGUFs of dense llama and qwen3 models, their blocks as stored "
                        "(out-of-tree pack for stock Radiance 2.10.1)",
                        { "llama", "gguf_exact", RAD_ARCH_CLAIM_NO_IMPORTS, 0 },

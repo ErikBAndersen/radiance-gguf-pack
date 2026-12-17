@@ -57,7 +57,7 @@ const RadKernelInfo kKernels[] = {
 };
 
 const RadPluginInfo kInfo = {
-    RAD_PLUGIN_KERNEL, "ggx_host", "0.1.0",
+    RAD_PLUGIN_KERNEL, "ggx_host", GGUF_PACK_VERSION,
     "the radiance-gguf pack's host rows for llama.cpp block types stock 2.10.1 does not rebuild "
     "(" GGX_TYPES ")",
     "host"
