@@ -14,6 +14,10 @@ for bin in "$@"; do
         printf '%s\n' "$have" | grep -qx "$s" || { echo "MISSING $s in $(basename "$bin")"; rc=1; }
     done
 done
+# Unversioned undefined symbols that are not the engine's: nothing at run time provides them
+# (the C/C++/OpenMP runtimes' symbols carry a version), so the load would fail on them.
+stray=$(nm -D --undefined-only "$so" | awk '{print $NF}' | grep -v '@' | grep -vE '^rad_|^hip|^_ITM_|^__gmon_start__$|^_Jv_|^__cxa_finalize$' || true)
+for s in $stray; do echo "UNRESOLVED $s (not the engine's, not a versioned runtime symbol)"; rc=1; done
 n=$(printf '%s\n' "$need" | grep -c . || true)
 echo "$(basename "$so"): $n engine symbols needed; checked against $# binaries: $([ $rc = 0 ] && echo all present || echo SOME MISSING)"
 exit $rc

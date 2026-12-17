@@ -6,7 +6,7 @@ W=/NVME/llm/radiance-pack-work; name=$1; build=$2; ep=$3; shift 3
 timeout -k 60 ${PACK_TIMEOUT:-900} docker run --rm --init --user 1000:1000 --name pack-$name --network none \
   --cpuset-cpus 20-39,60-79 -v $W/$build/radiance_home:/plugins:ro \
   -e RADIANCE_HOME=/plugins:/opt/radiance/share/radiance \
-  -v /NVME/llm/models/SmolLM2-135M-Instruct-GGUF:/models:ro -v $W/out:/out \
+  -v ${MODELS:-/NVME/llm/models/SmolLM2-135M-Instruct-GGUF}:/models:ro -v $W/out:/out \
   --entrypoint $ep stilldeadcode/radiance:2.10.1 "$@"
 rc=$?
 docker rm -f pack-$name > /dev/null 2>&1

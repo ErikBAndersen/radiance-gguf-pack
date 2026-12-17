@@ -4,13 +4,23 @@
   "radiance_commit": "fb0b4a3c",
   "radiance_image": "stilldeadcode/radiance:2.10.1",
   "container_quant": "gguf_exact",
+  "link": "-Wl,-Bsymbolic on every plugin: the stock executables export lq::ggml::{plane_kind, pack_of, dequant_of, encoding_of, write_shared, f16_to_f32}, which would interpose on the vendored copies",
   "vendored": [
-    { "local": "vendor/libquant/lq_ggml_planes.h",   "upstream": "libquant/lq_ggml_planes.h",   "from": "fb0b4a3c" },
-    { "local": "vendor/libquant/lq_ggml_planes.cpp", "upstream": "libquant/lq_ggml_planes.cpp", "from": "fb0b4a3c" },
-    { "local": "vendor/libquant/lq_ggml_tables.cpp", "upstream": "libquant/lq_ggml_tables.cpp", "from": "fb0b4a3c" },
-    { "local": "vendor/libquant/lq_ggml_port.h",     "upstream": "libquant/lq_ggml_port.h",     "from": "fb0b4a3c" }
+    { "local": "vendor/libquant/lq_ggml_planes.h",    "upstream": "libquant/lq_ggml_planes.h",    "from": "48b1f031 (series K1)" },
+    { "local": "vendor/libquant/lq_ggml_planes.cpp",  "upstream": "libquant/lq_ggml_planes.cpp",  "from": "48b1f031 (series K1)" },
+    { "local": "vendor/libquant/lq_ggml_tables.cpp",  "upstream": "libquant/lq_ggml_tables.cpp",  "from": "48b1f031 (series K1)" },
+    { "local": "vendor/libquant/lq_ggml_port.h",      "upstream": "libquant/lq_ggml_port.h",      "from": "48b1f031 (series K1)" },
+    { "local": "vendor/libquant/lq_ggml_port.cpp",    "upstream": "libquant/lq_ggml_port.cpp",    "from": "48b1f031 (series K1); not compiled today" },
+    { "local": "vendor/libquant/lq_ggml_dequant.h",   "upstream": "libquant/lq_ggml_dequant.h",   "from": "48b1f031 (series K1)" },
+    { "local": "vendor/libquant/lq_ggml_dequant.cpp", "upstream": "libquant/lq_ggml_dequant.cpp", "from": "48b1f031 (series K1)" },
+    { "local": "vendor/libquant/lq_ggml_layout.h",    "upstream": "libquant/lq_ggml_layout.h",    "from": "48b1f031 (series K1; same as fb0b4a3c)" },
+    { "local": "vendor/libref/ref_ggml.cpp",          "upstream": "libref/ref_ggml.cpp",          "from": "fb0b4a3c (same as 48b1f031)" },
+    { "local": "vendor/libref/ref_common.h",          "upstream": "libref/ref_common.h",          "from": "fb0b4a3c" },
+    { "local": "vendor/libref/ref_gemm.h",            "upstream": "libref/ref_gemm.h",            "from": "fb0b4a3c" },
+    { "local": "vendor/libref/ref_ops.h",             "upstream": "libref/ref_ops.h",             "from": "fb0b4a3c" }
   ],
   "derived": [
-    { "local": "arch/gguf_exact/gguf_exact.cpp", "from": "arch/qwen3/qwen3.cpp of up210-gguf-convert 36710aae, with the llama build of up2101-gguf-llama 1581a84a" }
+    { "local": "arch/gguf_exact/gguf_exact.cpp", "from": "arch/qwen3/qwen3.cpp of up210-gguf-convert 36710aae, with the llama build of up2101-gguf-llama 1581a84a" },
+    { "local": "kernels/ggx_host/ggx_rows.cpp",  "from": "libref/ref_registry.cpp's ROW_GGML rows (fb0b4a3c), constrained to the K1 types" }
   ]
 }

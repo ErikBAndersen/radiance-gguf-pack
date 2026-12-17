@@ -192,7 +192,8 @@ static bool key_accounted(const std::string& arch, const char* key) {
     };
     for (const char* k : kEngineKeys)
         if (!std::strcmp(key, k)) return true;
-    for (const char* p : { "quantization_config.", "radiance.", "generation." })
+    /* rope_scaling.*: the stock reader's copy of <arch>.rope.scaling.*, which yarn_from reads. */
+    for (const char* p : { "quantization_config.", "radiance.", "generation.", "rope_scaling." })
         if (!std::strncmp(key, p, std::strlen(p))) return true;
     const std::string pre = arch + ".";
     if (std::strncmp(key, pre.c_str(), pre.size()) != 0) return false;   /* nobody's: reported */
@@ -303,6 +304,16 @@ static int check_linear(RadBuilder* b, Names& nm, bool from_file, const char* ta
                 from_file ? "file" : "container", ckpt);
         return RAD_E_NOTFOUND;
     }
+    /* Held but not plannable: a GGUF type stock rad-convert imports only through a recipe rule.
+     * No planes with RAD_OK is the same answer from a builder that could not say. */
+    if (pst != RAD_OK || e.n_planes == 0) {
+        fprintf(stderr, "radiance: gguf_exact: the %s has %s, but rad-convert has no stored form "
+                        "for it (%s): a GGUF block type stock 2.10.1 imports only through a recipe "
+                        "rule, which an exact container cannot use; rad-convert's plan below names "
+                        "the type\n", from_file ? "file" : "container", ckpt,
+                rad_strerror(pst != RAD_OK ? pst : RAD_E_UNSUPPORTED));
+        return pst != RAD_OK ? pst : RAD_E_UNSUPPORTED;
+    }
     *type_out = ggml_type_of(e);
     if (*type_out) return RAD_OK;
     if (rad_enc_is(&e, "plain") && e.n_planes == 1 && e.plane[0].dtype == RAD_BF16) {
@@ -311,10 +322,9 @@ static int check_linear(RadBuilder* b, Names& nm, bool from_file, const char* ta
     }
     const char* any = ggml_any_type_of(e);
     if (any)
-        fprintf(stderr, "radiance: gguf_exact: %s is GGUF %s, which no kernel of stock 2.10.1 "
-                        "rebuilds from its planes (stock reads q8_0, q5_K, q6_K, iq4_nl, iq2_xxs, "
-                        "iq3_xxs and iq1_s); it needs the pack's kernel library, which this build "
-                        "does not have\n", ckpt, any);
+        fprintf(stderr, "radiance: gguf_exact: %s is GGUF %s, which neither stock 2.10.1 (q8_0, "
+                        "q5_K, q6_K, iq4_nl, iq2_xxs, iq3_xxs, iq1_s) nor this pack's ggx_host "
+                        "(K1's types) rebuilds from its planes\n", ckpt, any);
     else
         fprintf(stderr, "radiance: gguf_exact: %s is stored as %s, neither llama.cpp's blocks as "
                         "the file holds them nor bf16; an exact container keeps every linear as "
@@ -345,9 +355,10 @@ static rad_weight decl_vocab_edge(RadBuilder* b, const Geom& g, const char* name
                             "'%s  cast dtype=bf16' (this one table is then not the file's "
                             "bytes)\n", name, rad_dtype_name(e.plane[0].dtype), name);
         else
-            fprintf(stderr, "radiance: gguf_exact: %s is %s, which no stock 2.10.1 kernel reads "
-                            "as a vocabulary edge%s\n", name, enc_words(e).c_str(),
-                    any ? " (it needs the pack's kernel library)" : "");
+            fprintf(stderr, "radiance: gguf_exact: %s is %s, which no kernel of stock 2.10.1 "
+                            "or of this pack reads as a vocabulary edge%s\n", name,
+                    enc_words(e).c_str(),
+                    any ? " (a GGUF type without a pack function in the pack's libquant)" : "");
         return 0;
     }
     if (*ggml && g.n_embd % blk) {

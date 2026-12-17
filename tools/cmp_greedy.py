@@ -20,3 +20,9 @@ for ra, rb in zip(a, b):
     else:
         print(f"{ra['prompt'][:32]!r}: part at token {first} ({ca[first]['token']!r} vs {cb[first]['token']!r}); "
               f"top-2 margin there A {margin(ca[first]):.4f} B {margin(cb[first]):.4f}; before it |dlogprob| mean {md:.4f} max {mx:.4f}")
+n = same = 0
+for ra, rb in zip(a, b):
+    for x, y in zip(ra["logprobs"]["content"], rb["logprobs"]["content"]):
+        n += 1
+        same += [(t["id"], t["logprob"]) for t in x["top_logprobs"]] == [(t["id"], t["logprob"]) for t in y["top_logprobs"]]
+print(f"positions compared {n}; top-5 ids and logprobs bit-equal at {same}")
