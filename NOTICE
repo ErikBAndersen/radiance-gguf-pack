@@ -1,0 +1,53 @@
+radiance-gguf-pack
+Copyright 2026 Erik Andersen
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Out-of-tree plugins that let unmodified stock Radiance 2.10.1 (plugin ABI 51) serve a llama.cpp
+GGUF from its own blocks. It builds on software from the following projects.
+
+Radiance
+--------
+
+Copyright 2026 Deadcode and the radiance contributors
+Licensed under the Apache License, Version 2.0.
+https://codeberg.org/StillDeadcode/radiance
+
+Most of this pack is Radiance code, used under its licence:
+
+- vendor/radiance/arch/ (rad_arch.h, rad_linear.h, rad_ggml.h, rad_block_attn_q.h,
+  rad_block_mlp_q.h): Radiance 2.10.1's arch/common headers, with the changes listed in
+  radiance-target.json.
+- vendor/libr4d/: Radiance 2.10.1's libr4d GGUF block family and the internal headers it needs
+  (libr4d/, kernelcommon/), with the changes listed in radiance-target.json.
+- vendor/libref/: Radiance 2.10.1's libref GGUF block kernels, unchanged.
+- vendor/libquant/: Radiance's libquant GGUF block definitions, with the changes listed in
+  radiance-target.json (see also "ggml" below).
+- arch/gguf_exact/gguf_exact.cpp: derived from Radiance's arch/qwen3 (as extended in the
+  author's fork) and the plugin ABI's reference architectures.
+- kernels/ggx_r4d/ and kernels/ggx_host/: row tables and exports written after Radiance's libr4d
+  and libref registries.
+
+Radiance's own NOTICE, as the stilldeadcode/radiance:2.10.1 image ships it
+(/opt/radiance/share/doc/radiance/NOTICE), is reproduced unchanged in LICENSES/NOTICE-radiance.
+
+The changes to Radiance's files in this pack were written by Erik Andersen (the "series" commits
+named in radiance-target.json, from the fork at https://codeberg.org/andersen/radiance).
+
+ggml (llama.cpp)
+----------------
+
+Copyright (c) 2023-2026 The ggml authors
+Licensed under the MIT License (see LICENSES/MIT-ggml.txt).
+https://github.com/ggml-org/llama.cpp
+
+- The GGUF block layouts, the I-quant lookup tables and the block decoders in vendor/libquant/
+  (lq_ggml_port.h, lq_ggml_port.cpp, lq_ggml_tables.cpp, lq_ggml_planes.h, lq_ggml_planes.cpp,
+  lq_ggml_dequant.cpp) derive from llama.cpp's ggml library via Radiance's libquant; the files
+  that carry ggml code keep ggml's copyright and permission notice.
+- The GGUF file layout read by tools/gguf-exact-convert.py, and the Llama 3 rotary scaling it
+  recovers from rope_freqs.weight, follow llama.cpp's gguf-py and convert_hf_to_gguf.py
+  (generate_extra_tensors); no code is copied.
+- The device kernels in vendor/libr4d/ (r4d_ds41_ggml.hip, r4d_ggml_k1.hip) use ggml-cuda's
+  mmvq / mmq and vec_dot_q4_K_q8_1 / vec_dot_q6_K_q8_1 as a design reference, as their headers
+  say; no code is copied.
