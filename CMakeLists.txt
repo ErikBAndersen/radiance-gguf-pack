@@ -9,7 +9,7 @@
 #   cmake --build build
 #
 # The stock image's /opt/radiance is such a prefix (abi/ and arch/common/ headers, lib/cmake/radiance,
-# the HIP build facts). The result,
+# the HIP build facts); tools/build.sh extracts it and builds in a ROCm builder image. The result,
 # build/radiance_home/, is a plugin directory to put ahead of the image's:
 #
 #   docker run -v $PWD/build/radiance_home:/plugins:ro \
@@ -17,6 +17,7 @@
 #
 # Plugins:
 #   architectures/gguf_exact.so  llama and qwen3 GGUFs served from their blocks (arch/gguf_exact)
+#   kernels/ggx_r4d.so           the GGUF block ops on RDNA4 (gfx1201), the series' libr4d rows
 #   kernels/ggx_host.so          the GGUF block ops on the host for the block types stock cannot rebuild
 cmake_minimum_required(VERSION 3.21)
 project(radiance_gguf_pack VERSION 0.1.0 LANGUAGES C CXX)
@@ -32,6 +33,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 rad_plugin_defaults()
 
+option(GGUF_PACK_BUILD_HIP   "Build the device kernel library ggx_r4d (needs ROCm with gfx1201)" ON)
 
 set(PACK_SRC ${CMAKE_CURRENT_SOURCE_DIR})
 
@@ -84,4 +86,47 @@ if(OpenMP_CXX_FOUND)
   target_link_libraries(ggx_host PRIVATE OpenMP::OpenMP_CXX)
 else()
   message(WARNING "ggx_host: no OpenMP -- its rows run single-threaded")
+endif()
+
+# ---------------------------------------------------------------- ggx_r4d (RDNA4 kernels)
+# The series' libr4d GGUF block family (vendor/libr4d: r4d_ds41_ggml.hip and the WMMA and multi-row
+# units; stock libr4d's internal headers), with a row table and exports of its own
+# (kernels/ggx_r4d). Compiled for gfx1201 only, with the SDK's device flags (rad_hipify:
+# -ffp-contract=off, -O3, uncompressed offload bundles); HIP_STANDARD 17 as libr4d.
+set(PACK_R4D ${PACK_SRC}/vendor/libr4d)
+set(PACK_R4D_UNITS r4d_ds41_ggml r4d_ggml_wmma r4d_ds41_ggml_mr)
+set(GGUF_PACK_HIP OFF)
+if(GGUF_PACK_BUILD_HIP)
+  if(RAD_HIP_FOUND AND NOT (DEFINED RAD_WITH_HIP AND RAD_WITH_HIP STREQUAL "OFF"))
+    rad_plugin_gpu_targets(PACK_GPU_TARGETS "^gfx1201$")
+    if(PACK_GPU_TARGETS)
+      set(CMAKE_HIP_ARCHITECTURES "${PACK_GPU_TARGETS}")
+      enable_language(HIP)
+      rad_hip_rule_fixes()
+      set(GGUF_PACK_HIP ON)
+    else()
+      message(WARNING "ggx_r4d: gfx1201 is not among RAD_GPU_TARGETS (${RAD_GPU_TARGETS}); "
+                      "building without the device library")
+    endif()
+  else()
+    message(WARNING "ggx_r4d: the radiance SDK found has no HIP build; building without the "
+                    "device library")
+  endif()
+endif()
+if(GGUF_PACK_HIP)
+  set(PACK_R4D_HIP "")
+  foreach(u ${PACK_R4D_UNITS})
+    list(APPEND PACK_R4D_HIP ${PACK_R4D}/${u}.hip)
+  endforeach()
+  rad_add_plugin(ggx_r4d kernels
+    SOURCES     ${PACK_SRC}/kernels/ggx_r4d/ggx_r4d_rows.cpp
+                ${PACK_SRC}/kernels/ggx_r4d/ggx_r4d_shapes.cpp
+                ${PACK_R4D}/r4d_ds41_ggml_layout.cpp
+                ${PACK_LQ_SOURCES} ${PACK_LQ}/lq_ggml_dequant.cpp
+    HIP_SOURCES ${PACK_R4D_HIP}
+    GPU_TARGETS ${PACK_GPU_TARGETS}
+    INCLUDES    ${PACK_R4D} ${PACK_LQ})
+  target_compile_definitions(ggx_r4d PRIVATE R4D_HAVE_GGML=1)
+  set_target_properties(ggx_r4d PROPERTIES HIP_STANDARD 17 HIP_STANDARD_REQUIRED ON)
+  pack_bind_local(ggx_r4d)
 endif()
