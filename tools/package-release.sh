@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 # package-release.sh BUILD_DIR DIST_DIR -- the release tarball from a build (tools/build.sh), local
-# only: DIST_DIR/radiance-gguf-pack-<version>-gfx1201.tar.gz and its .sha256. Uploads nothing.
+# only: DIST_DIR/radiance-gguf-pack-<version>-gfx1201.tar.xz and its .sha256. Uploads nothing.
 #
 # The tarball's top directory is itself a plugin directory (architectures/, kernels/) to put ahead
 # of the image's on radiance-home, with the converter wrapper, the example, the documents and
@@ -48,7 +48,7 @@ DIRTY=$(git -C "$PACK" status --porcelain -- . 2>/dev/null | head -1)
 # Reproducible archive: fixed owner, order and mtime (the commit's time where there is one).
 MT=$(git -C "$PACK" log -1 --format=%ct 2>/dev/null || date +%s)
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$MT" -C "$STAGE" -cf - "$NAME" \
-  | gzip -n -9 > "$DIST/$NAME.tar.gz"
-(cd "$DIST" && sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256")
-echo "$DIST/$NAME.tar.gz ($COMMIT)"
-cat "$DIST/$NAME.tar.gz.sha256"
+  | xz -9e -T1 -c > "$DIST/$NAME.tar.xz"
+(cd "$DIST" && sha256sum "$NAME.tar.xz" > "$NAME.tar.xz.sha256")
+echo "$DIST/$NAME.tar.xz ($COMMIT)"
+cat "$DIST/$NAME.tar.xz.sha256"

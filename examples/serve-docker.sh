@@ -6,7 +6,7 @@
 # the pack's directory goes ahead of the image's on radiance-home, so its architecture claims the
 # container's gguf_exact stamp and its kernel library serves the GGUF block ops on the card.
 #
-#   tar xzf radiance-gguf-pack-2.10.1-r0.1.0-gfx1201.tar.gz
+#   tar xf radiance-gguf-pack-2.10.1-r0.1.0-gfx1201.tar.xz
 #   P=radiance-gguf-pack-2.10.1-r0.1.0-gfx1201
 #   python3 $P/tools/gguf-exact-convert.py --plugins $P \
 #       /srv/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf -o /srv/models/llama-3.2-1b-q4_k_m.exact.rad

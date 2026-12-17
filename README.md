@@ -106,8 +106,8 @@ from: [Codeberg](https://codeberg.org/ErikBAndersen/radiance-gguf-pack/releases)
 [GitHub mirror](https://github.com/ErikBAndersen/radiance-gguf-pack/releases).
 
 ```sh
-sha256sum -c radiance-gguf-pack-2.10.1-r0.1.0-gfx1201.tar.gz.sha256
-tar xzf radiance-gguf-pack-2.10.1-r0.1.0-gfx1201.tar.gz
+sha256sum -c radiance-gguf-pack-2.10.1-r0.1.0-gfx1201.tar.xz.sha256
+tar xf radiance-gguf-pack-2.10.1-r0.1.0-gfx1201.tar.xz
 ```
 
 The extracted directory is a plugin directory. Put it ahead of the image's own:
