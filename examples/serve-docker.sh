@@ -6,15 +6,16 @@
 # the pack's directory goes ahead of the image's on radiance-home, so its architecture claims the
 # container's gguf_exact stamp and its kernel library serves the GGUF block ops on the card.
 #
-#   tar xzf radiance-gguf-pack-0.1.0-gfx1201.tar.gz
-#   P=radiance-gguf-pack-0.1.0-gfx1201
+#   tar xzf radiance-gguf-pack-2.10.1-r0.1.0-gfx1201.tar.gz
+#   P=radiance-gguf-pack-2.10.1-r0.1.0-gfx1201
 #   python3 $P/tools/gguf-exact-convert.py --plugins $P \
 #       /srv/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf -o /srv/models/llama-3.2-1b-q4_k_m.exact.rad
 #   RADIANCE_API_KEY=... $P/examples/serve-docker.sh $P /srv/models llama-3.2-1b-q4_k_m.exact.rad 8000
 #
-# RADIANCE_DS41_CHAIN=1 lets the GGUF decode GEMVs chain with the step's other launches (stock
-# libr4d's opt-in for these rows, which this pack's rows follow): on Mistral-7B Q4_K_M it measured
-# 114.7 tok/s against 109.4 without (README, source [1]). The port is bound to 127.0.0.1.
+# RADIANCE_DS41_CHAIN=1 (set below) lets the GGUF decode GEMVs chain with the step's other launches
+# (stock libr4d's opt-in for these rows, which this pack's rows follow). The output is bit-identical
+# with and without it; on Mistral-7B Q4_K_M decode measured 114.7 tok/s against 109.4 without
+# (README, source [1]). The port is bound to 127.0.0.1.
 set -eu
 PACK=$(cd "${1:?usage: serve-docker.sh PACK_DIR MODELS_DIR CONTAINER.rad [PORT]}" && pwd)
 MODELS=$(cd "${2:?models directory}" && pwd)

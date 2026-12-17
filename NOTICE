@@ -32,7 +32,8 @@ Radiance's own NOTICE, as the stilldeadcode/radiance:2.10.1 image ships it
 (/opt/radiance/share/doc/radiance/NOTICE), is reproduced unchanged in LICENSES/NOTICE-radiance.
 
 The changes to Radiance's files in this pack were written by Erik Andersen (the "series" commits
-named in radiance-target.json, from the fork at https://codeberg.org/andersen/radiance).
+named in radiance-target.json, from the fork at https://codeberg.org/andersen/radiance, mirrored
+at https://github.com/ErikBAndersen/radiance).
 
 ggml (llama.cpp)
 ----------------
