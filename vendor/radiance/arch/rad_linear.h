@@ -1543,6 +1543,19 @@ inline int LinearQ::probe(RadBuilder* b, Names& nm, const Geom& g, const char* b
     const char* wn = nm.f("%s.weight", base);
     RAD_ARCH_TRY(map_linear(b, wn, src));
     mapped = true;
+    /* Parts first, so that a fused weight of mixed block types is never asked about by its own
+     * name (mixed_parts). */
+    if (src.size() > 1) {
+        RadEncoding pe[kMaxParts]{};
+        int64_t rows[kMaxParts]{};
+        if (mixed_parts(b, nm, base, src, pe, rows)) {
+            viewed = false;
+            probed_i8 = false;
+            probed_g8 = RAD_SCALE_GROUP;
+            reads_x = true;
+            return RAD_OK;
+        }
+    }
     RadEncoding enc{};
     const bool known = weight_enc(b, wn, &enc);
     const bool plain = known && rad_enc_is(&enc, "plain") && enc.n_planes == 1 &&
@@ -1558,11 +1571,6 @@ inline int LinearQ::probe(RadBuilder* b, Names& nm, const Geom& g, const char* b
     const bool blocks = known && ggml_type_of(enc);
     reads_x = g.w_bf16 || plain || view || probed_i8 || blocks ||
               (known && (linear_is_w4(enc) || linear_is_row_i8(enc)));
-    if (!known && src.size() > 1) {
-        RadEncoding pe[kMaxParts]{};
-        int64_t rows[kMaxParts]{};
-        if (mixed_parts(b, nm, base, src, pe, rows)) reads_x = true;
-    }
     return RAD_OK;
 }
 
@@ -1570,25 +1578,29 @@ inline bool LinearQ::mixed_parts(RadBuilder* b, Names& nm, const char* base,
                                  std::initializer_list<const char*> src, RadEncoding* enc,
                                  int64_t* rows) {
     if (src.size() < 2 || src.size() > (size_t)kMaxParts) return false;
-    /* Only with a model behind the builder: a fused weight rad-convert finds and cannot plan, or a
-     * container holding the parts. A builder with no model maps nothing, so its graph is as it
-     * was. */
-    if (!parts_mapped) {
-        RadEncoding e{};
-        if (rad_weight_encoding(b, nm.f("%s.weight", base), &e, nullptr, nullptr) ==
-                RAD_E_NOTFOUND &&
-            rad_weight_encoding(b, nm.f("%s.part0.weight", base), &e, nullptr, nullptr) != RAD_OK)
-            return false;
-    }
+    /* Only with a model behind the builder. Each part is asked about by its own name first (a
+     * container holding the parts answers), and only then mapped to its source and asked again
+     * (a checkpoint answers, in rad-convert); a builder with no model, or a container holding the
+     * fused weight, answers neither, and the parts after the first are not mapped. The fused name
+     * itself is never asked about here: stock rad-convert counts a weight a plugin asked about
+     * and it could not plan as an error, declared or not, and a fused weight of mixed block types
+     * is one it cannot plan. */
     int i = 0;
     bool differ = false;
     const char* t0 = nullptr;
     for (const char* s : src) {
         const char* pn = nm.f("%s.part%d.weight", base, i);
-        if (!parts_mapped && map_copy(b, pn, s) != RAD_OK) return false;
         int64_t shape[RAD_MAX_RANK] = {};
         uint32_t rank = 0;
-        if (rad_weight_encoding(b, pn, &enc[i], shape, &rank) != RAD_OK || rank != 2) {
+        int st = rad_weight_encoding(b, pn, &enc[i], shape, &rank);
+        if (st != RAD_OK && !parts_mapped) {
+            if (map_copy(b, pn, s) != RAD_OK) {
+                parts_mapped = true;
+                return false;
+            }
+            st = rad_weight_encoding(b, pn, &enc[i], shape, &rank);
+        }
+        if (st != RAD_OK || rank != 2) {
             parts_mapped = true;
             return false;
         }
@@ -1739,6 +1751,18 @@ inline int LinearQ::declare(RadBuilder* b, Names& nm, const Geom& g, const char*
     const char* wn = nm.f("%s.weight", base);
     if (!mapped && !stored) RAD_ARCH_TRY(map_linear(b, wn, src));
     const char* sw = stored ? stored : wn;
+
+    /* ---- A fused weight whose parts are GGUF blocks of different types (n_parts), looked for
+     * before the fused name is asked about (mixed_parts). */
+    n_parts = 0;
+    if (!stored && src.size() > 1) {
+        RadEncoding pe[kMaxParts]{};
+        int64_t prow[kMaxParts]{};
+        if (mixed_parts(b, nm, base, src, pe, prow))
+            return declare_parts(b, nm, g, base, shard, grp, a, y, max_rows, span_hi, pe, prow,
+                                 (int)src.size());
+    }
+
     RadEncoding enc{};
     const bool known = weight_enc(b, sw, &enc);
     const bool plain = known && rad_enc_is(&enc, "plain") && enc.n_planes == 1 &&
@@ -1746,16 +1770,6 @@ inline int LinearQ::declare(RadBuilder* b, Names& nm, const Geom& g, const char*
     /* A quantised linear inside a model that also holds bf16 linears (DeepSeek's mixed trunk)
      * takes its own form; only an unquantised weight is read at bf16. */
     const bool quant = known && (linear_is_w8(enc) || linear_is_w8h(enc) || linear_is_wnh(enc));
-
-    /* ---- A fused weight whose parts are GGUF blocks of different types (n_parts). */
-    n_parts = 0;
-    if (!known && !stored && src.size() > 1) {
-        RadEncoding pe[kMaxParts]{};
-        int64_t prow[kMaxParts]{};
-        if (mixed_parts(b, nm, base, src, pe, prow))
-            return declare_parts(b, nm, g, base, shard, grp, a, y, max_rows, span_hi, pe, prow,
-                                 (int)src.size());
-    }
 
     /* ---- A GGUF weight, imported as its type's planes: `gemm_nt_ggml` over `a.x`, the planes
      * relayouted into llama.cpp's native blocks at load (docs/OPS.md). Ahead of the bf16 branch,
