@@ -3,7 +3,7 @@
   "radiance_abi": 51,
   "radiance_commit": "fb0b4a3c",
   "radiance_image": "stilldeadcode/radiance:2.10.1",
-  "pack_version": "0.1.0",
+  "pack_version": "2.10.1-r0.1.0",
   "container_quant": "gguf_exact",
   "gpu_targets": ["gfx1201"],
   "series": "the author's fork, https://codeberg.org/andersen/radiance: K2 9c22bbbe and K1 48b1f031 (the GGUF block family), K7 926954e6 (mixed-type parts), 96c45390 (Llama 3 rotary scaling), and on branch up2101-gguf-exact-speed ad595823 (chained launches), 31e55371 (one-row Q4_K / Q6_K GEMV), e98236e8 (add_rmsnorm fold)",

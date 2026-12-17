@@ -10,8 +10,8 @@ set -euo pipefail
 B=$(cd "${1:?usage: package-release.sh BUILD_DIR DIST_DIR}" && pwd)
 DIST=${2:?usage: package-release.sh BUILD_DIR DIST_DIR}
 PACK=$(cd "$(dirname "$0")/.." && pwd)
-VER=$(sed -n 's/^project(radiance_gguf_pack VERSION \([0-9.]*\).*/\1/p' "$PACK/CMakeLists.txt")
-[ -n "$VER" ] || { echo "no version in CMakeLists.txt" >&2; exit 1; }
+VER=$(sed -n 's/^set(GGUF_PACK_VERSION "\([0-9A-Za-z.-]*\)")$/\1/p' "$PACK/CMakeLists.txt")
+[ -n "$VER" ] || { echo "no GGUF_PACK_VERSION in CMakeLists.txt" >&2; exit 1; }
 NAME=radiance-gguf-pack-$VER-gfx1201
 H=$B/radiance_home
 for so in architectures/gguf_exact.so kernels/ggx_r4d.so kernels/ggx_host.so; do

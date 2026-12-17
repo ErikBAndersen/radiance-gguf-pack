@@ -21,8 +21,10 @@
 #   kernels/ggx_r4d.so           the GGUF block ops on RDNA4 (gfx1201), the series' libr4d rows
 #   kernels/ggx_host.so          the GGUF block ops on the host for the block types stock cannot rebuild
 cmake_minimum_required(VERSION 3.21)
-project(radiance_gguf_pack VERSION 0.1.0 LANGUAGES C CXX)
-set(GGUF_PACK_VERSION "${PROJECT_VERSION}")
+project(radiance_gguf_pack LANGUAGES C CXX)
+# The release name: the Radiance release the pack is built for, then the pack's own version
+# (radiance-ktq's scheme). It is each plugin's version string and the tarball's name.
+set(GGUF_PACK_VERSION "2.10.1-r0.1.0")
 
 find_package(radiance 51 REQUIRED)
 if(NOT RADIANCE_ABI_VERSION EQUAL 51)
@@ -58,8 +60,15 @@ set(PACK_LQ_SOURCES ${PACK_LQ}/lq_ggml_planes.cpp ${PACK_LQ}/lq_ggml_tables.cpp)
 # 2.10.1 kernel reads" with K1 compiled in). Every vendored copy binds to itself.
 function(pack_bind_local tgt)
   target_link_options(${tgt} PRIVATE -Wl,-Bsymbolic)
-  target_compile_definitions(${tgt} PRIVATE GGUF_PACK_VERSION="${GGUF_PACK_VERSION}")
 endfunction()
+
+# The release name reaches each plugin through the one file that states its plugin info, so a new
+# name rebuilds three small units and not the device kernels.
+set_source_files_properties(
+  ${PACK_SRC}/arch/gguf_exact/gguf_exact.cpp
+  ${PACK_SRC}/kernels/ggx_host/ggx_rows.cpp
+  ${PACK_SRC}/kernels/ggx_r4d/ggx_r4d_rows.cpp
+  PROPERTIES COMPILE_DEFINITIONS "GGUF_PACK_VERSION=\"${GGUF_PACK_VERSION}\"")
 
 # ---------------------------------------------------------------- gguf_exact (architecture)
 # Built against the vendored arch/common headers (vendor/radiance/arch: stock 2.10.1's, with the
