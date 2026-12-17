@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Erik Andersen
+"""Host tests of tools/gguf-exact-convert.py on small GGUF files written here (no model needed):
+the header reader, the Llama 3 rotary scaling recovered from rope_freqs.weight (Meta's values and
+others, a tensor that is not llama3 refused), the block-type check, the sampling keys and the
+SentencePiece-without-merges refusal. The rope_freqs tensors are computed as llama.cpp's
+conversion/llama.py computes them (generate_extra_tensors), in f32."""
+import importlib.util
+import math
+import os
+import struct
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location(
+    "gec", os.path.join(HERE, "..", "tools", "gguf-exact-convert.py"))
+gec = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gec)
+
+
+def f32(x):
+    return struct.unpack("<f", struct.pack("<f", x))[0]
+
+
+def llama3_freqs(dim, theta, factor, lo, hi, orig):
+    out = []
+    for i in range(dim // 2):
+        inv = f32(1.0 / f32(math.pow(f32(theta), f32(f32(2 * i) / f32(dim)))))
+        wl = 2.0 * math.pi / inv
+        if wl < orig / hi:
+            out.append(1.0)
+        elif wl > orig / lo:
+            out.append(f32(factor))
+        else:
+            s = (orig / wl - lo) / (hi - lo)
+            out.append(f32(1.0 / ((1.0 - s) / factor + s)))
+    return out
+
+
+def s(b):
+    b = b.encode()
+    return struct.pack("<Q", len(b)) + b
+
+
+def kv_bytes(k, v):
+    if isinstance(v, bool):
+        return s(k) + struct.pack("<I?", 7, v)
+    if isinstance(v, int):
+        return s(k) + struct.pack("<Ii", 5, v)
+    if isinstance(v, float):
+        return s(k) + struct.pack("<If", 6, v)
+    if isinstance(v, str):
+        return s(k) + struct.pack("<I", 8) + s(v)
+    if isinstance(v, list):   # of strings
+        return s(k) + struct.pack("<IIQ", 9, 8, len(v)) + b"".join(s(x) for x in v)
+    raise TypeError(v)
+
+
+def write_gguf(path, kvs, tensors):
+    """tensors: (name, dims, ggml_type, bytes)."""
+    hdr = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(kvs))
+    hdr += b"".join(kv_bytes(k, v) for k, v in kvs.items())
+    off, infos, blobs = 0, b"", b""
+    for name, dims, t, data in tensors:
+        infos += s(name) + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", d) for d in dims)
+        infos += struct.pack("<IQ", t, off)
+        pad = (len(data) + 31) // 32 * 32
+        blobs += data + b"\0" * (pad - len(data))
+        off += pad
+    head = hdr + infos
+    head += b"\0" * ((len(head) + 31) // 32 * 32 - len(head))
+    with open(path, "wb") as f:
+        f.write(head + blobs)
+
+
+def llama_kvs(**more):
+    kv = {
+        "general.architecture": "llama", "llama.block_count": 2, "llama.embedding_length": 128,
+        "llama.attention.head_count": 2, "llama.attention.head_count_kv": 1,
+        "llama.rope.freq_base": 500000.0, "llama.context_length": 131072,
+        "tokenizer.ggml.model": "gpt2", "tokenizer.ggml.tokens": ["a", "b"],
+        "tokenizer.ggml.merges": ["a b"],
+    }
+    kv.update(more)
+    return kv
+
+
+def f32_tensor(name, vals):
+    return (name, [len(vals)], 0, struct.pack("<%df" % len(vals), *vals))
+
+
+QK = ("blk.0.attn_q.weight", [256, 128], 12, b"\0" * (128 * 144))   # q4_K: 144 bytes a block
+
+
+class Plan(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.dir.name, "m.gguf")
+        self.log = []
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def plan(self, kvs, tensors, **kw):
+        write_gguf(self.path, kvs, tensors)
+        return dict(gec.plan(self.path, log=self.log.append, **kw))
+
+    def test_meta_llama3_values_are_recovered(self):
+        fr = llama3_freqs(64, 500000.0, 32.0, 1.0, 4.0, 8192.0)
+        p = self.plan(llama_kvs(), [QK, f32_tensor("rope_freqs.weight", fr)])
+        self.assertEqual(p["quantization_config.quant_method"], "gguf_exact")
+        self.assertEqual(p["rope_scaling.rope_type"], "llama3")
+        self.assertEqual(float(p["rope_scaling.factor"]), 32.0)
+        self.assertEqual(float(p["rope_scaling.low_freq_factor"]), 1.0)
+        self.assertEqual(float(p["rope_scaling.high_freq_factor"]), 4.0)
+        self.assertEqual(float(p["rope_scaling.original_max_position_embeddings"]), 8192.0)
+
+    def test_other_llama3_values_are_recovered(self):
+        fr = llama3_freqs(64, 500000.0, 8.0, 2.0, 16.0, 8192.0)
+        p = self.plan(llama_kvs(), [QK, f32_tensor("rope_freqs.weight", fr)])
+        self.assertAlmostEqual(float(p["rope_scaling.low_freq_factor"]), 2.0, places=3)
+        self.assertAlmostEqual(float(p["rope_scaling.high_freq_factor"]), 16.0, places=2)
+        self.assertEqual(float(p["rope_scaling.factor"]), 8.0)
+
+    def test_a_tensor_that_is_not_llama3_is_refused(self):
+        fr = llama3_freqs(64, 500000.0, 32.0, 1.0, 4.0, 8192.0)
+        fr[3] = fr[3] * 1.5 + 0.25
+        with self.assertRaisesRegex(gec.GgufError, "not llama3 frequency scaling"):
+            self.plan(llama_kvs(), [QK, f32_tensor("rope_freqs.weight", fr)])
+
+    def test_no_rope_freqs_no_scaling_keys(self):
+        p = self.plan(llama_kvs(), [QK])
+        self.assertNotIn("rope_scaling.rope_type", p)
+
+    def test_block_types_stock_does_not_import_are_refused_by_name(self):
+        q5k = ("blk.0.ffn_down.weight", [256, 128], 13, b"\0" * (128 * 176))
+        with self.assertRaisesRegex(gec.GgufError, r"blk\.0\.ffn_down\.weight \(q5_K\)"):
+            self.plan(llama_kvs(), [QK, q5k])
+
+    def test_sampling_keys_are_mapped_and_others_listed(self):
+        p = self.plan(llama_kvs(**{"general.sampling.temp": 0.5, "general.sampling.top_k": 20,
+                                   "general.sampling.mirostat": 2}), [QK])
+        self.assertEqual(float(p["generation.temperature"]), 0.5)
+        self.assertEqual(p["generation.top_k"], "20")
+        self.assertTrue(any("mirostat" in m and "not used" in m for m in self.log))
+
+    def test_spm_without_merges_needs_a_tokenizer(self):
+        kv = llama_kvs(**{"tokenizer.ggml.model": "llama"})
+        del kv["tokenizer.ggml.merges"]
+        with self.assertRaisesRegex(gec.GgufError, "SentencePiece"):
+            self.plan(kv, [QK])
+        self.plan(kv, [QK], tokenizer="tokenizer.json")
+        self.plan(kv, [QK], allow_spm_as_bpe=True)
+
+    def test_other_architectures_are_refused(self):
+        with self.assertRaisesRegex(gec.GgufError, "architecture"):
+            self.plan(llama_kvs(**{"general.architecture": "gemma3"}), [QK])
+
+    def test_dry_run_command(self):
+        write_gguf(self.path, llama_kvs(), [QK])
+        os.makedirs(os.path.join(self.dir.name, "home", "architectures"))
+        out = os.path.join(self.dir.name, "o.rad")
+        import io
+        import contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            rc = gec.main([self.path, "-o", out, "--plugins", os.path.join(self.dir.name, "home"),
+                           "--dry-run", "--", "--max-ctx", "8192"])
+        self.assertEqual(rc, 0)
+        cmd = buf.getvalue()
+        for want in ("timeout -k 120", "--rm --init", "RADIANCE_HOME=/plugins:/opt/radiance",
+                     "--set quantization_config.quant_method=gguf_exact", "--max-ctx 8192",
+                     "-o /out/o.rad"):
+            self.assertIn(want, cmd)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

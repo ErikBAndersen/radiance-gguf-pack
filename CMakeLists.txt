@@ -7,6 +7,7 @@
 #
 #   cmake -S pack -B build -G Ninja -DCMAKE_PREFIX_PATH=<radiance prefix>   # e.g. /opt/radiance
 #   cmake --build build
+#   ctest --test-dir build -L host
 #
 # The stock image's /opt/radiance is such a prefix (abi/ and arch/common/ headers, lib/cmake/radiance,
 # the HIP build facts); tools/build.sh extracts it and builds in a ROCm builder image. The result,
@@ -34,6 +35,10 @@ endif()
 rad_plugin_defaults()
 
 option(GGUF_PACK_BUILD_HIP   "Build the device kernel library ggx_r4d (needs ROCm with gfx1201)" ON)
+option(GGUF_PACK_BUILD_TESTS "Build the host tests" ON)
+if(GGUF_PACK_BUILD_TESTS)
+  enable_testing()
+endif()
 
 set(PACK_SRC ${CMAKE_CURRENT_SOURCE_DIR})
 
@@ -131,4 +136,9 @@ if(GGUF_PACK_HIP)
   target_compile_definitions(ggx_r4d PRIVATE R4D_HAVE_GGML=1)
   set_target_properties(ggx_r4d PROPERTIES HIP_STANDARD 17 HIP_STANDARD_REQUIRED ON)
   pack_bind_local(ggx_r4d)
+endif()
+
+# ---------------------------------------------------------------- tests (host)
+if(GGUF_PACK_BUILD_TESTS)
+  add_subdirectory(tests)
 endif()
