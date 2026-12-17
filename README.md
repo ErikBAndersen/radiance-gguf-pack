@@ -1,7 +1,7 @@
 # radiance-gguf-pack: run a llama.cpp GGUF as it is on stock Radiance
 
-> DRAFT for 2.10.1-r0.1.0 (Radiance 2.10.1, the pack's release 0.1.0), not released. Every
-> figure below names its source.
+> Release 2.10.1-r0.1.0 (for Radiance 2.10.1, the pack's release 0.1.0). Every figure below
+> names its source.
 
 These are plugins for **unmodified stock [Radiance](https://codeberg.org/StillDeadcode/radiance)
 2.10.1** (`stilldeadcode/radiance:2.10.1`, plugin ABI 51) on an AMD RDNA4 card (gfx1201). You mount
@@ -71,7 +71,8 @@ How to read this:
   e98236e8) [4]. The containers stock `rad-convert` writes through this pack hold the same weight
   bytes as that build's, plane for plane [5].
 
-Sources (raw logs on the measuring machine; to be published beside the release):
+Sources: the raw logs are published beside the release as
+`radiance-gguf-pack-2.10.1-r0.1.0-logs.tar.gz`; the paths below are inside it.
 
 1. `radiance-gguf/v210/gllama/card7/RESULTS.md`: the fork build's own runs; output with and
    without `RADIANCE_DS41_CHAIN=1` on an earlier fork build in queue gllama7a
@@ -101,7 +102,8 @@ RADIANCE_API_KEY=... $P/examples/serve-docker.sh $P /srv/models mistral-7b-q4_k_
 ## Install
 
 Each release is one tarball with a `.sha256` beside it, the same file wherever it is downloaded
-from (the project is hosted on Codeberg and mirrored on GitHub).
+from: [Codeberg](https://codeberg.org/ErikBAndersen/radiance-gguf-pack/releases) or its
+[GitHub mirror](https://github.com/ErikBAndersen/radiance-gguf-pack/releases).
 
 ```sh
 sha256sum -c radiance-gguf-pack-2.10.1-r0.1.0-gfx1201.tar.gz.sha256
@@ -144,8 +146,8 @@ stock `rad-convert` does not take from the file:
 - The file's sampling defaults (`general.sampling.*`), mapped to Radiance's `generation.*`.
 - A check of the block types. Tensors of a type stock `rad-convert` cannot import are refused by
   name.
-- SentencePiece vocabularies without merges (Mistral v0.3, for one). Stock Radiance tokenises them
-  wrongly from the GGUF, so the wrapper asks for the model's `tokenizer.json`, or for
+- SentencePiece vocabularies without merges (Mistral v0.3, for one). Stock Radiance's GGUF
+  vocabulary reader builds them with no merges and tokenises wrongly, so the wrapper asks for the model's `tokenizer.json`, or for
   `--allow-spm-as-bpe` if your client sends token ids.
 
 It runs `rad-convert` in the stock image (`--docker`, the default) or from your PATH (`--local`).

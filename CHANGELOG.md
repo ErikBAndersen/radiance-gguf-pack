@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.10.1-r0.1.0 (unreleased draft)
+## 2.10.1-r0.1.0 (2026-12-17)
 
 Release names give the Radiance release first, then the pack's own version: 2.10.1-r0.1.0 is the
 pack's first release, for Radiance 2.10.1.
