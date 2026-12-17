@@ -89,12 +89,14 @@ else()
 endif()
 
 # ---------------------------------------------------------------- ggx_r4d (RDNA4 kernels)
-# The series' libr4d GGUF block family (vendor/libr4d: r4d_ds41_ggml.hip and the WMMA and multi-row
-# units; stock libr4d's internal headers), with a row table and exports of its own
+# The series' libr4d GGUF block family (vendor/libr4d: r4d_ds41_ggml.hip and the WMMA, multi-row and
+# one-row units; stock libr4d's internal headers), with a row table and exports of its own
 # (kernels/ggx_r4d). Compiled for gfx1201 only, with the SDK's device flags (rad_hipify:
 # -ffp-contract=off, -O3, uncompressed offload bundles); HIP_STANDARD 17 as libr4d.
 set(PACK_R4D ${PACK_SRC}/vendor/libr4d)
-set(PACK_R4D_UNITS r4d_ds41_ggml r4d_ggml_wmma r4d_ds41_ggml_mr)
+# r4d_ggml_k1: the one-row Q4_K / Q6_K decode GEMV (31e55371), tried by r4d_ds41_ggml_mr's entry for
+# the calls its multi-row table does not take.
+set(PACK_R4D_UNITS r4d_ds41_ggml r4d_ggml_wmma r4d_ds41_ggml_mr r4d_ggml_k1)
 set(GGUF_PACK_HIP OFF)
 if(GGUF_PACK_BUILD_HIP)
   if(RAD_HIP_FOUND AND NOT (DEFINED RAD_WITH_HIP AND RAD_WITH_HIP STREQUAL "OFF"))

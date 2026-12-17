@@ -7,14 +7,18 @@
  *
  * The four ops are stock's own (abi/rad_op_schemas.h); this library adds rows under them. The
  * rows are libr4d's GGUF block family as our series has it (pack/vendor/libr4d: r4d_ds41_ggml.hip,
- * r4d_ggml_wmma.hip, the multi-row decode form, and the row table
+ * r4d_ggml_wmma.hip, the multi-row decode form, the one-row Q4_K / Q6_K GEMV, and the row table
  * r4d_ds41_ggml.inc), included here unchanged and renamed ggx_<row> so no row name is shared with
  * stock libr4d. Against stock 2.10.1 they add:
  *
  *   - 14 block types stock does not read (K1, 48b1f031): q4_0 q4_1 q5_0 q5_1 q4_K q2_K q3_K
  *     iq4_xs iq2_xs iq2_s iq3_s iq1_m q2_0 q1_0, on the decode, tiled, WMMA and lookup kernels;
  *   - [rows..., K] inputs and [rows..., N] outputs for gemm_nt_ggml (K2, 9c22bbbe);
- *   - q8_0, q6_K and q5_K experts to the WMMA kernel at prefill (K1).
+ *   - q8_0, q6_K and q5_K experts to the WMMA kernel at prefill (K1);
+ *   - the one-row Q4_K / Q6_K decode GEMV, each sub-block's scale applied to its partial sum
+ *     (31e55371, r4d_ggml_k1.hip; R4D_GG_K1=0 turns it off). Its outputs are not the stock
+ *     kernel's bits; against llama.cpp's logits it measured closer than the stock kernel on
+ *     Mistral-7B Q4_K_M (KL 0.00029 -> 0.00027).
  *
  * The rows take every GGUF type stock libr4d's rows take as well, so with the pack's directory
  * ahead of the image's on RADIANCE_HOME this library serves every gemm_nt_ggml / moe_gemm_ggml /

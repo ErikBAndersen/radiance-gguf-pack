@@ -466,14 +466,28 @@ bool mr_pick(const R4dGgMrCall& c, MrForm* f) {
 
 int r4d_gg_mr_on() { return g_mr_pin_h != 0 ? 1 : g_mr_on; }
 
+/* The one-row form over Q4_K and Q6_K blocks (r4d_ggml_k1.hip, each sub-block's scale applied to its partial sum):
+ * RAD_OK, a RAD_E_* launch failure, or R4D_GG_MR_DECLINE (every call but M = 1 with bf16 out over those two types;
+ * every call under R4D_GG_K1=0). Declared here, not in r4d_ds41_ggml_mr.h, which r4d_ds41_ggml.hip includes.
+ * Tried only for a call the table's forms do not take (mr_decline, below), so a shape the table names keeps
+ * its form and the stock kernel's bits. */
+int r4d_gg_k1_gemm(RadStream s, const R4dGgMrCall& c);
+
 extern "C" void r4d_gg_mr_set(int on) { g_mr_on = on ? 1 : 0; }
 
+/* A call the multi-row form leaves: a decode step's one row over Q4_K or Q6_K goes to the one-row form
+ * (r4d_ggml_k1.hip; not the stock kernel's bits), everything else to the stock kernel. A pin (r4d_selftest's
+ * form checks) keeps the forms it names. */
+static int mr_decline(RadStream s, const R4dGgMrCall& c) {
+    return g_mr_pin_h == 0 ? r4d_gg_k1_gemm(s, c) : R4D_GG_MR_DECLINE;
+}
+
 int r4d_gg_mr_gemm(RadStream s, const R4dGgMrCall& c) {
-    if (c.ty != GG_Q5_K && c.ty != GG_Q6_K && c.ty != GG_Q8_0) return R4D_GG_MR_DECLINE;
-    if (c.M < 1 || c.M > kMrMaxM || c.N < 1 || c.K < 1) return R4D_GG_MR_DECLINE;
+    if (c.ty != GG_Q5_K && c.ty != GG_Q6_K && c.ty != GG_Q8_0) return mr_decline(s, c);
+    if (c.M < 1 || c.M > kMrMaxM || c.N < 1 || c.K < 1) return mr_decline(s, c);
     if (c.ty == GG_Q5_K && ((uintptr_t)c.w & 3u)) return R4D_GG_MR_DECLINE;
     MrForm f{};
-    if (!mr_pick(c, &f)) return R4D_GG_MR_DECLINE;
+    if (!mr_pick(c, &f)) return mr_decline(s, c);
     GgMrArgs A{};
     A.x = c.x; A.x_ld = c.x_ld; A.w = c.w; A.w_ld = c.w_ld; A.y = c.y; A.y_ld = c.y_ld;
     A.M = c.M; A.N = c.N; A.K = c.K;
