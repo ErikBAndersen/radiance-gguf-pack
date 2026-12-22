@@ -79,7 +79,7 @@ def main():
     for path in libs:
         base = os.path.basename(path)
         lib = load(path)
-        check(lib.rad_plugin_abi_version() == 51, "%s: plugin ABI 51" % base)
+        check(lib.rad_plugin_abi_version() == 52, "%s: plugin ABI 52" % base)
         info = lib.rad_plugin_info().contents
         name = info.name.decode()
         check(info.kind == 1 and name == base[:-3], "%s: a kernel library named %s" % (base, name))

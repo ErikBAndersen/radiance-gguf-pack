@@ -1,10 +1,14 @@
 # radiance-gguf-pack: run a llama.cpp GGUF as it is on stock Radiance
 
-> Release 2.10.1-r0.1.0 (for Radiance 2.10.1, the pack's release 0.1.0). Every figure below
-> names its source.
+> DRAFT, unreleased: 2.12.1-r0.1.0 (for Radiance 2.12.1, plugin ABI 52, the pack's release 0.1.0).
+> It builds and passes its host tests; **card results for 2.12.1 are pending.** Every figure below
+> was measured on Radiance 2.10.1 with release 2.10.1-r0.1.0 and names its source; none was
+> measured on 2.12.1. (The unreleased 2.11.0 port gave the same greedy text as 2.10.1 on the card
+> on 2026-12-19, and decoded 10-12% slower: stock 2.11.0's chained-launch room cap, since removing
+> the cap gave back 2.10.1's speed. 2.12.1 no longer has that cap; its decode speed is not measured yet.)
 
 These are plugins for **unmodified stock [Radiance](https://codeberg.org/StillDeadcode/radiance)
-2.10.1** (`stilldeadcode/radiance:2.10.1`, plugin ABI 51) on an AMD RDNA4 card (gfx1201). You mount
+2.12.1** (`stilldeadcode/radiance:2.12.1`, plugin ABI 52) on an AMD RDNA4 card (gfx1201). You mount
 a directory into the stock image; the image itself is not changed, and this is not a fork of the
 engine.
 
@@ -31,6 +35,10 @@ cases.
 
 ## Results: one R9700 (gfx1201), one table per file
 
+**These tables were measured on stock Radiance 2.10.1 with release 2.10.1-r0.1.0 (plugin ABI 51).
+Card results for 2.12.1 (speed and fidelity, same method) are pending; no 2.12.1 figure is given
+here.**
+
 Decode is greedy, 256 tokens, one request at a time. Each server is started fresh and its first
 request is discarded; arms alternate. Fidelity is measured over 16 prompts x 64 tokens,
 teacher-forced on the same token ids, top-10 logprobs (KL over the shared top-10 plus one bucket
@@ -42,7 +50,7 @@ at 61fd4167, sha256 `1270d22c...e562b6`)
 | row | weights | decode tok/s | vs llama.cpp HIP: top-1, KL | vs the BF16 original: top-1, KL | source |
 |---|---|---|---|---|---|
 | llama.cpp HIP (1f48d0c2) | the GGUF | 104.9 / 105.0 | (reference) | 95.3%, 0.0116 | speed [4], vs BF16 [2] |
-| **stock Radiance 2.10.1 + this pack** | the GGUF, as stored | **114.8 / 114.6 (1.09x)** | 99.51% (1019/1024), 0.000273 | not measured | [4] |
+| **stock Radiance 2.10.1 + the 2.10.1-r0.1.0 pack** | the GGUF, as stored | **114.8 / 114.6 (1.09x)** | 99.51% (1019/1024), 0.000273 | not measured | [4] |
 | the fork build the pack's code comes from | the GGUF, as stored | 114.7 / 114.8 | logprobs bit-equal to the row above (1024/1024) | - | [4] |
 | Radiance, native 4-bit from BF16, no calibration (no pack) | re-quantised | 141.4 / 141.4 (1.36x llama.cpp's 104.3 in that session) | - | 93.0%, 0.0320 | [2] |
 
@@ -52,7 +60,7 @@ at b69aef11, sha256 `3f5a2242...62dcc1`)
 | row | weights | decode tok/s | vs llama.cpp HIP: top-1, KL | source |
 |---|---|---|---|---|
 | llama.cpp HIP (1f48d0c2) | the GGUF | 338.0 / 338.4 | (reference) | [4] |
-| **stock Radiance 2.10.1 + this pack** | the GGUF, as stored | **447.7 / 448.3 (1.32x)** | 98.93% (1013/1024), 0.000320 | [4] |
+| **stock Radiance 2.10.1 + the 2.10.1-r0.1.0 pack** | the GGUF, as stored | **447.7 / 448.3 (1.32x)** | 98.93% (1013/1024), 0.000320 | [4] |
 | the fork build the pack's code comes from | the GGUF, as stored | 448.2 / 447.7 | logprobs bit-equal to the row above (1024/1024) | [4] |
 
 How to read this:
@@ -64,7 +72,7 @@ How to read this:
 - The native 4-bit row is faster but further from the original weights than the GGUF itself
   (KL 0.0320 against 0.0116). That row uses plain rounding with no calibration; Radiance's GPTQ
   recipes were not run on this model.
-- The pack rows are the unmodified image `stilldeadcode/radiance:2.10.1` with this release mounted
+- The pack rows are the unmodified image `stilldeadcode/radiance:2.10.1` with release 2.10.1-r0.1.0 mounted
   (the plugins' sha256s are listed in [4]), with `RADIANCE_DS41_CHAIN=1` (see "Serve" below).
   Their greedy text and top-10 logprobs are bit-equal, at 1024 of 1024 positions, to the fork build
   the pack's code comes from (`sage/radiance:2.10.1-gexact-z1`, branch up2101-gguf-exact-speed at
@@ -72,7 +80,7 @@ How to read this:
   bytes as that build's, plane for plane [5].
 
 Sources: the raw logs are published beside the release as
-`radiance-gguf-pack-2.10.1-r0.1.0-logs.tar.gz`; the paths below are inside it.
+`radiance-gguf-pack-2.10.1-r0.1.0-logs.tar.gz` (the 2.10.1 release); the paths below are inside it.
 
 1. `radiance-gguf/v210/gllama/card7/RESULTS.md`: the fork build's own runs; output with and
    without `RADIANCE_DS41_CHAIN=1` on an earlier fork build in queue gllama7a
@@ -92,7 +100,7 @@ Sources: the raw logs are published beside the release as
 Reproduce one row (the stock image, this pack, one card):
 
 ```sh
-P=radiance-gguf-pack-2.10.1-r0.1.0-gfx1201
+P=radiance-gguf-pack-2.12.1-r0.1.0-gfx1201
 python3 $P/tools/gguf-exact-convert.py --plugins $P \
     --tokenizer /srv/models/Mistral-7B-Instruct-v0.3/tokenizer.json \
     /srv/models/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf -o /srv/models/mistral-7b-q4_k_m.exact.rad
@@ -106,8 +114,8 @@ from: [Codeberg](https://codeberg.org/ErikBAndersen/radiance-gguf-pack/releases)
 [GitHub mirror](https://github.com/ErikBAndersen/radiance-gguf-pack/releases).
 
 ```sh
-sha256sum -c radiance-gguf-pack-2.10.1-r0.1.0-gfx1201.tar.xz.sha256
-tar xf radiance-gguf-pack-2.10.1-r0.1.0-gfx1201.tar.xz
+sha256sum -c radiance-gguf-pack-2.12.1-r0.1.0-gfx1201.tar.xz.sha256
+tar xf radiance-gguf-pack-2.12.1-r0.1.0-gfx1201.tar.xz
 ```
 
 The extracted directory is a plugin directory. Put it ahead of the image's own:
@@ -117,12 +125,13 @@ server:
   radiance-home: /plugins:/opt/radiance/share/radiance
 ```
 
-and mount it at `/plugins` (`-v $PWD/radiance-gguf-pack-2.10.1-r0.1.0-gfx1201:/plugins:ro`).
+and mount it at `/plugins` (`-v $PWD/radiance-gguf-pack-2.12.1-r0.1.0-gfx1201:/plugins:ro`).
 `examples/serve-docker.sh` does both. `rad-info --plugins` in the same container lists
 `gguf_exact`, `ggx_r4d` and `ggx_host`.
 
-Release names give the Radiance release first, then the pack's own version: 2.10.1-r0.1.0 is
-release 0.1.0 of the pack, for Radiance 2.10.1. It is built and tested against that release only.
+Release names give the Radiance release first, then the pack's own version: 2.12.1-r0.1.0 is
+release 0.1.0 of the pack, for Radiance 2.12.1 (plugin ABI 52). It is built for that release only;
+for Radiance 2.10.1 (ABI 51) use release 2.10.1-r0.1.0.
 
 ## Serve
 
@@ -155,7 +164,7 @@ It runs `rad-convert` in the stock image (`--docker`, the default) or from your 
 ## Limits
 
 - **Block types:** q8_0, q4_K, q6_K, q5_1 and iq2_xxs, with f32 and bf16 tensors, which is what
-  stock `rad-convert` 2.10.1 imports without a recipe. That covers Q4_K_M, Q6_K and Q8_0 files of
+  stock `rad-convert` 2.12.1 imports without a recipe. That covers Q4_K_M, Q6_K and Q8_0 files of
   Llama and Mistral whose tensors are all of those types. A file with q5_K, q5_0, q4_0, iq4_nl or
   any other block type is refused by tensor name. The card kernels already read 21 block types; the
   gap is in the converter.
@@ -179,7 +188,7 @@ It runs `rad-convert` in the stock image (`--docker`, the default) or from your 
 ## Build from source
 
 ```sh
-tools/build.sh build              # extracts the SDK from stilldeadcode/radiance:2.10.1, builds
+tools/build.sh build              # extracts the SDK from stilldeadcode/radiance:2.12.1, builds
                                   # in a ROCm image (BUILDER=...), runs ctest -L host
 tools/package-release.sh build dist
 ```

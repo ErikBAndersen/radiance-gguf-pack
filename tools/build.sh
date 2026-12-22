@@ -13,10 +13,10 @@
 # BUILD_DIR/{configure,build,ctest}.log, build.rc.
 #
 # Environment (defaults in brackets):
-#   IMAGE    the stock image the SDK comes from        [stilldeadcode/radiance:2.10.1]
-#   SDK      where the SDK is extracted                [BUILD_DIR/../sdk-2.10.1]
+#   IMAGE    the stock image the SDK comes from        [stilldeadcode/radiance:2.12.1]
+#   SDK      where the SDK is extracted                [BUILD_DIR/../sdk-2.12.1]
 #   BUILDER  an image with ROCm (clang for gfx1201), cmake >= 3.21, ninja, g++ >= 13, python3
-#            [sage/rocm-build-deps:glm5: Ubuntu 24.04, ROCm 10.1, the image our 2.10.1 engine
+#            [sage/rocm-build-deps:glm5: Ubuntu 24.04, ROCm 10.1, the image our 2.12.1 engine
 #            builds use]
 #   JOBS     parallel compile jobs                     [8]
 #   DOCKER_OPTS  extra `docker run` options (e.g. --cpuset-cpus 20-39,60-79)
@@ -25,8 +25,8 @@ set -u
 B=${1:?usage: build.sh BUILD_DIR}
 PACK=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$B"; B=$(cd "$B" && pwd)
-IMAGE=${IMAGE:-stilldeadcode/radiance:2.10.1}
-SDK=${SDK:-$(dirname "$B")/sdk-2.10.1}
+IMAGE=${IMAGE:-stilldeadcode/radiance:2.12.1}
+SDK=${SDK:-$(dirname "$B")/sdk-2.12.1}
 BUILDER=${BUILDER:-sage/rocm-build-deps:glm5}
 JOBS=${JOBS:-8}
 TIMEOUT=${TIMEOUT:-3600}

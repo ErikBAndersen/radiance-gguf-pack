@@ -35,7 +35,7 @@ DIRTY=$(git -C "$PACK" status --porcelain -- . 2>/dev/null | head -1)
 [ -z "$DIRTY" ] || COMMIT="$COMMIT-dirty"
 {
   printf '{\n  "name": "radiance-gguf-pack",\n  "version": "%s",\n  "source_commit": "%s",\n' "$VER" "$COMMIT"
-  printf '  "radiance_version": "2.10.1",\n  "radiance_abi": 51,\n  "radiance_image": "stilldeadcode/radiance:2.10.1",\n'
+  printf '  "radiance_version": "2.12.1",\n  "radiance_abi": 52,\n  "radiance_image": "stilldeadcode/radiance:2.12.1",\n'
   printf '  "gpu_targets": ["gfx1201"],\n  "container_quant": "gguf_exact",\n  "plugins": [\n'
   first=1
   for so in architectures/gguf_exact.so kernels/ggx_r4d.so kernels/ggx_host.so; do

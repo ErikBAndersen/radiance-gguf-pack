@@ -1,5 +1,82 @@
 # Changelog
 
+## 2.12.1-r0.1.0 (DRAFT, unreleased)
+
+The pack ported from Radiance 2.11.0 to Radiance 2.12.1 (commit 60883f88). The plugin ABI is 52 in
+2.11.0, 2.12.0 and 2.12.1, so no pack source changed for the ABI. What the pack serves is
+unchanged; this entry is the port. The 2.11.0 port below was never released, so this entry follows
+from 2.10.1-r0.1.0 through it. **Card results for 2.12.1 (speed, fidelity) are pending: nothing
+here was measured on a card.**
+
+### Changed
+
+- The version strings, the default image of `tools/build.sh`, `tools/gguf-exact-convert.py`,
+  `tools/package-release.sh` and `examples/serve-docker.sh`, and the text that names the stock
+  release, now say 2.12.1.
+- `vendor/radiance/arch/rad_linear.h` rebased on 2.12.1's (a three-way merge from 2.11.0's, no
+  conflicts). 2.12.0 added rotated asymmetric 4/5-bit linears and the column span of a rotated
+  int8 weight; the pack's mixed-type parts and add_rmsnorm fold are kept.
+- Re-vendored from 2.12.1 where upstream changed (in 2.12.0) and the pack has no change in the
+  file: `libr4d/r4d.h`, `libr4d/r4d_chain.h`, `libr4d/r4d_plugin.h`,
+  `kernelcommon/rad_gpu_shapes.h`. The `r4d_chain.h` change is a fix that the chained GGUF rows
+  use: `r4d_chain_done` takes the checked counter pointer from the kernarg segment instead of
+  loading it again behind the acquire.
+- `LICENSES/NOTICE-radiance` is Radiance 2.12.1's NOTICE; `NOTICE` names 2.12.1.
+
+### Not changed, but relevant
+
+- 2.12.0 (#1560) dequantises q2_K, q3_K, iq2_xs, iq2_s, iq3_s, iq4_xs and iq1_m blocks, for
+  recipes. The vendored K1 copy of `lq_ggml_dequant.cpp` already had these functions, with the same
+  bodies, and is unchanged. Stock `rad-convert` 2.12.1 still imports only q8_0, q4_K, q6_K, q5_1
+  and iq2_xxs as planes without a recipe, the list `tools/gguf-exact-convert.py` checks against.
+- 2.12.0 reads current llama.cpp Qwen4-35B-A3B GGUFs (#1553) and splits their fused projections;
+  the pack serves llama and qwen3 files only and is not affected.
+- The vendored GGUF kernels (`r4d_ds41_ggml.hip` and the rest of the K1/K2 family) are as in
+  2.10.1-r0.1.0. Later kernel commits on the fork's gguf branches (Q5_K / Q6_K decoders, one-token
+  routed rows, chained bands) are not in the pack.
+- The 2.11.0 port's card check (2026-12-19) gave the same greedy text as 2.10.1 with release
+  2.10.1-r0.1.0, and decode 10-12% slower (Mistral-7B, Llama-3.2-1B) with the same kernel choice.
+  The same day's A/B put that on stock 2.11.0's cap on chained launches (`chain_room`): 2.11.0
+  with the cap removed decoded at 2.10.1's speed (Mistral-7B 114.6 vs 114.8 tok/s, Llama-3.2-1B
+  447.1 vs 447.4). 2.12.0 dropped that cap (its chained run is now bounded by a count of
+  unbarred dispatches instead); decode on 2.12.1 has not been measured.
+
+## 2.11.0-r0.1.0 (draft, never released)
+
+The pack ported from Radiance 2.10.1 (plugin ABI 51) to Radiance 2.11.0 (plugin ABI 52,
+`stilldeadcode/radiance:2.11.0`, commit 127f1647), built against the SDK in that image. What the
+pack serves is unchanged; this entry is the port. **Card results for 2.11.0 (speed, fidelity) are
+pending: nothing here was measured on a card.**
+
+### Changed
+
+- Built for ABI 52: `find_package(radiance 52)` and the ABI check, the version strings, the test
+  of `rad_plugin_abi_version`, the default image of `tools/build.sh`, `tools/gguf-exact-convert.py`,
+  `tools/package-release.sh` and `examples/serve-docker.sh`. No pack source needed a change for
+  the ABI itself (abi/ grew optional fields and exports only for other models' features).
+- `vendor/radiance/arch/rad_linear.h` rebased on 2.11.0's (a three-way merge from 2.10.1's, no
+  conflicts): the pack's mixed-type parts and add_rmsnorm fold are kept. 2.11.0's header includes
+  `rad_calib_rows.h`, which the pack does not vendor, so `gguf_exact`'s include path now ends with
+  the SDK's installed `arch/` directory (CMakeLists.txt).
+- Re-vendored from 2.11.0 where upstream changed and the pack has no change in the file:
+  `libref/ref_ops.h`, `libr4d/r4d.h`, `libr4d/r4d_plugin.h`, `libr4d/r4d_ggml_wmma.hip`,
+  `kernelcommon/rad_gpu_shapes.h`; `libquant/lq_ggml_port.cpp` (not compiled) with the K1 Q1_0 /
+  Q2_0 size cases applied again.
+- `LICENSES/NOTICE-radiance` is the 2.11.0 image's NOTICE again, which gained three entries
+  (Relic-Y2K, radiance-nemochonk, NemoArch); `NOTICE` names 2.11.0.
+
+### Removed
+
+- `vendor/radiance/arch/rad_arch.h`: its only pack change, Llama 3 rotary scaling, is in
+  Radiance 2.11.0 byte for byte (#1391), so the installed header is used. `rad_block_attn_q.h` is
+  identical to 2.11.0's too and stays vendored only so that it includes the vendored `rad_linear.h`.
+
+### Not changed, but relevant
+
+- Radiance 2.11.0's `rad-convert` reads split GGUFs (#1355); `tools/gguf-exact-convert.py` still
+  reads one file's header and says so. Its tied-head fix (#1403) and the `mistral` model type in
+  `llama_fp8` (#1400) are in 2.11.0; the pack has not been checked against them.
+
 ## 2.10.1-r0.1.0 (2026-12-17)
 
 Release names give the Radiance release first, then the pack's own version: 2.10.1-r0.1.0 is the

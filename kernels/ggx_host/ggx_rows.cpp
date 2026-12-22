@@ -1,5 +1,5 @@
 /* ggx_rows.cpp -- ggx_host, the pack's host kernel library: gemm_nt_ggml, logits_gemm_ggml,
- * embed_lookup_ggml and moe_gemm_ggml for the llama.cpp block types stock 2.10.1 cannot rebuild from
+ * embed_lookup_ggml and moe_gemm_ggml for the llama.cpp block types stock 2.12.1 cannot rebuild from
  * their planes.
  *
  * The ops are stock's own (abi/rad_op_schemas.h); this library adds rows under them, constrained
@@ -58,7 +58,7 @@ const RadKernelInfo kKernels[] = {
 
 const RadPluginInfo kInfo = {
     RAD_PLUGIN_KERNEL, "ggx_host", GGUF_PACK_VERSION,
-    "the radiance-gguf pack's host rows for llama.cpp block types stock 2.10.1 does not rebuild "
+    "the radiance-gguf pack's host rows for llama.cpp block types stock 2.12.1 does not rebuild "
     "(" GGX_TYPES ")",
     "host"
 };

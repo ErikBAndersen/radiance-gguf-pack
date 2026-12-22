@@ -3,7 +3,7 @@ Copyright 2026 Erik Andersen
 
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
-Out-of-tree plugins that let unmodified stock Radiance 2.10.1 (plugin ABI 51) serve a llama.cpp
+Out-of-tree plugins that let unmodified stock Radiance 2.12.1 (plugin ABI 52) serve a llama.cpp
 GGUF from its own blocks. It builds on software from the following projects.
 
 Radiance
@@ -15,12 +15,12 @@ https://codeberg.org/StillDeadcode/radiance
 
 Most of this pack is Radiance code, used under its licence:
 
-- vendor/radiance/arch/ (rad_arch.h, rad_linear.h, rad_ggml.h, rad_block_attn_q.h,
-  rad_block_mlp_q.h): Radiance 2.10.1's arch/common headers, with the changes listed in
+- vendor/radiance/arch/ (rad_linear.h, rad_ggml.h, rad_block_attn_q.h,
+  rad_block_mlp_q.h): Radiance 2.12.1's arch/common headers, with the changes listed in
   radiance-target.json.
-- vendor/libr4d/: Radiance 2.10.1's libr4d GGUF block family and the internal headers it needs
+- vendor/libr4d/: Radiance 2.12.1's libr4d GGUF block family and the internal headers it needs
   (libr4d/, kernelcommon/), with the changes listed in radiance-target.json.
-- vendor/libref/: Radiance 2.10.1's libref GGUF block kernels, unchanged.
+- vendor/libref/: Radiance 2.12.1's libref GGUF block kernels, unchanged.
 - vendor/libquant/: Radiance's libquant GGUF block definitions, with the changes listed in
   radiance-target.json (see also "ggml" below).
 - arch/gguf_exact/gguf_exact.cpp: derived from Radiance's arch/qwen3 (as extended in the
@@ -28,7 +28,7 @@ Most of this pack is Radiance code, used under its licence:
 - kernels/ggx_r4d/ and kernels/ggx_host/: row tables and exports written after Radiance's libr4d
   and libref registries.
 
-Radiance's own NOTICE, as the stilldeadcode/radiance:2.10.1 image ships it
+Radiance's own NOTICE, as the stilldeadcode/radiance:2.12.1 image ships it
 (/opt/radiance/share/doc/radiance/NOTICE), is reproduced unchanged in LICENSES/NOTICE-radiance.
 
 The changes to Radiance's files in this pack were written by Erik Andersen (the "series" commits

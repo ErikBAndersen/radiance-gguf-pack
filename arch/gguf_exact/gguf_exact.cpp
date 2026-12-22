@@ -1,5 +1,5 @@
 /* gguf_exact -- a llama.cpp GGUF of a dense llama or qwen3 model, served from its blocks as stored,
- * by an architecture plugin built OUT OF TREE against an unmodified Radiance 2.10.1 install.
+ * by an architecture plugin built OUT OF TREE against an unmodified Radiance 2.12.1 install.
  *
  * ============================== WHY THIS FILE EXISTS ==============================
  *
@@ -7,7 +7,7 @@
  * plugin directory mounted beside the stock image, as keptn42/radiance-ktq ships KTQ? This is the
  * smallest piece of it: the in-tree arch/qwen3 of our series (up210-gguf-convert 36710aae, plus
  * the llama build the up2101-gguf-llama branch adds) rewritten so that it needs nothing the stock
- * 2.10.1 core and ABI do not already provide. It compiles against the installed headers alone
+ * 2.12.1 core and ABI do not already provide. It compiles against the installed headers alone
  * (pack/CMakeLists.txt), with libquant's GGUF block definitions compiled in (pack/vendor/libquant,
  * as rad_add_arch_ggml_plugin does in tree), and is loaded by the stock engine and rad-convert
  * through $RADIANCE_HOME.
@@ -43,7 +43,7 @@
  *
  * ============================== WHAT THE IN-TREE VERSION GOT FROM THE CORE ==============================
  *
- * Our in-tree plugin relies on core changes stock 2.10.1 does not have. Each is replaced here:
+ * Our in-tree plugin relies on core changes stock 2.12.1 does not have. Each is replaced here:
  *
  *   - gguf_source, tie_word_embeddings, gguf_fused_qkv (the series' meta_from_gguf qwen3 / llama
  *     cases, C4 and the llama reader): the stock reader passes every non-tokenizer GGUF key
@@ -242,7 +242,7 @@ static void report_unread(const RadModelMeta* meta, const std::string& arch, int
                 arch_left.c_str());
     if (!sampling.empty())
         fprintf(stderr, "radiance: gguf_exact: the file's sampling defaults are not applied by "
-                        "stock 2.10.1 (%s); state them at conversion as --set "
+                        "stock 2.12.1 (%s); state them at conversion as --set "
                         "generation.temperature=... etc. to have them served\n",
                 sampling.c_str());
     if (descriptive)
@@ -321,7 +321,7 @@ static int check_linear(RadBuilder* b, Names& nm, bool from_file, const char* ta
      * No planes with RAD_OK is the same answer from a builder that could not say. */
     if (pst != RAD_OK || e.n_planes == 0) {
         fprintf(stderr, "radiance: gguf_exact: the %s has %s, but rad-convert has no stored form "
-                        "for it (%s): a GGUF block type stock 2.10.1 imports only through a recipe "
+                        "for it (%s): a GGUF block type stock 2.12.1 imports only through a recipe "
                         "rule, which an exact container cannot use; rad-convert's plan below names "
                         "the type\n", from_file ? "file" : "container", ckpt,
                 rad_strerror(pst != RAD_OK ? pst : RAD_E_UNSUPPORTED));
@@ -368,7 +368,7 @@ static rad_weight decl_vocab_edge(RadBuilder* b, const Geom& g, const char* name
                             "'%s  cast dtype=bf16' (this one table is then not the file's "
                             "bytes)\n", name, rad_dtype_name(e.plane[0].dtype), name);
         else
-            fprintf(stderr, "radiance: gguf_exact: %s is %s, which no kernel of stock 2.10.1 "
+            fprintf(stderr, "radiance: gguf_exact: %s is %s, which no kernel of stock 2.12.1 "
                             "or of this pack reads as a vocabulary edge%s\n", name,
                     enc_words(e).c_str(),
                     any ? " (a GGUF type without a pack function in the pack's libquant)" : "");
@@ -742,6 +742,6 @@ RAD_ARCH_PROBE(gguf_exact)
  * rad-convert was told so (--set quantization_config.quant_method=gguf_exact). */
 RAD_ARCH_PLUGIN_CLAIMS(gguf_exact, GGUF_PACK_VERSION,
                        "llama.cpp GGUFs of dense llama and qwen3 models, their blocks as stored "
-                       "(out-of-tree pack for stock Radiance 2.10.1)",
+                       "(out-of-tree pack for stock Radiance 2.12.1)",
                        { "llama", "gguf_exact", RAD_ARCH_CLAIM_NO_IMPORTS, 0 },
                        { "qwen3", "gguf_exact", RAD_ARCH_CLAIM_NO_IMPORTS, 0 })

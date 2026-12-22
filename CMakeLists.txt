@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # radiance-gguf-pack -- serve a llama.cpp GGUF exactly (its blocks as stored) on UNMODIFIED stock
-# Radiance 2.10.1 (plugin ABI 51), as out-of-tree plugins, the way keptn42/radiance-ktq ships KTQ.
+# Radiance 2.12.1 (plugin ABI 52), as out-of-tree plugins, the way keptn42/radiance-ktq ships KTQ.
 #
 # Built against an installed radiance prefix only, never against Radiance's sources (the copies
 # under vendor/ are listed in radiance-target.json with the upstream file and commit each came from):
@@ -14,7 +14,7 @@
 # build/radiance_home/, is a plugin directory to put ahead of the image's:
 #
 #   docker run -v $PWD/build/radiance_home:/plugins:ro \
-#       -e RADIANCE_HOME=/plugins:/opt/radiance/share/radiance stilldeadcode/radiance:2.10.1 ...
+#       -e RADIANCE_HOME=/plugins:/opt/radiance/share/radiance stilldeadcode/radiance:2.12.1 ...
 #
 # Plugins:
 #   architectures/gguf_exact.so  llama and qwen3 GGUFs served from their blocks (arch/gguf_exact)
@@ -24,11 +24,11 @@ cmake_minimum_required(VERSION 3.21)
 project(radiance_gguf_pack LANGUAGES C CXX)
 # The release name: the Radiance release the pack is built for, then the pack's own version
 # (radiance-ktq's scheme). It is each plugin's version string and the tarball's name.
-set(GGUF_PACK_VERSION "2.10.1-r0.1.0")
+set(GGUF_PACK_VERSION "2.12.1-r0.1.0")
 
-find_package(radiance 51 REQUIRED)
-if(NOT RADIANCE_ABI_VERSION EQUAL 51)
-  message(FATAL_ERROR "this pack is written against Radiance 2.10.1 (plugin ABI 51); the radiance "
+find_package(radiance 52 REQUIRED)
+if(NOT RADIANCE_ABI_VERSION EQUAL 52)
+  message(FATAL_ERROR "this pack is written against Radiance 2.12.1 (plugin ABI 52); the radiance "
                       "found at ${RADIANCE_INCLUDE_DIR} is ABI ${RADIANCE_ABI_VERSION}")
 endif()
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -57,7 +57,7 @@ set(PACK_LQ_SOURCES ${PACK_LQ}/lq_ggml_planes.cpp ${PACK_LQ}/lq_ggml_tables.cpp)
 # pack_of, dequant_of, encoding_of, write_shared, f16_to_f32} (nm -D on radiance and rad-convert),
 # and an executable's exported definition interposes on a dlopened library's own. Without it a
 # plugin's calls reach stock's pack_of, which has no q4_K (seen: bonsai17-Q4_K refused as "no stock
-# 2.10.1 kernel reads" with K1 compiled in). Every vendored copy binds to itself.
+# 2.12.1 kernel reads" with K1 compiled in). Every vendored copy binds to itself.
 function(pack_bind_local tgt)
   target_link_options(${tgt} PRIVATE -Wl,-Bsymbolic)
 endfunction()
@@ -71,12 +71,15 @@ set_source_files_properties(
   PROPERTIES COMPILE_DEFINITIONS "GGUF_PACK_VERSION=\"${GGUF_PACK_VERSION}\"")
 
 # ---------------------------------------------------------------- gguf_exact (architecture)
-# Built against the vendored arch/common headers (vendor/radiance/arch: stock 2.10.1's, with the
+# Built against the vendored arch/common headers (vendor/radiance/arch: stock 2.12.1's, with the
 # series' part-by-part GGUF linears, Llama 3 rotary scaling and the add_rmsnorm fold; see
 # radiance-target.json), which come ahead of the installed ones on the include path.
 rad_add_plugin(gguf_exact architectures
   SOURCES ${PACK_SRC}/arch/gguf_exact/gguf_exact.cpp ${PACK_LQ_SOURCES}
-  INCLUDES ${PACK_SRC}/vendor/radiance ${PACK_LQ})
+  INCLUDES ${PACK_SRC}/vendor/radiance ${PACK_LQ} ${RADIANCE_INCLUDE_DIR}/arch)
+# The installed arch/ directory comes last on the quoted-include path: the vendored headers include
+# their siblings by bare name (rad_arch.h, rad_calib_rows.h, ...), and the ones the pack does not
+# carry are the installed ones. Vendored copies stay ahead of the installed ones of the same name.
 target_compile_definitions(gguf_exact PRIVATE RAD_ARCH_HAVE_GGML=1)
 pack_bind_local(gguf_exact)
 # The engine dlopens plugins RTLD_NOW | RTLD_LOCAL and the rad_* builder functions come from the

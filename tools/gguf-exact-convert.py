@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Erik Andersen
 """gguf-exact-convert.py -- convert a llama.cpp GGUF into a Radiance container that the pack's
-gguf_exact plugin serves from the file's own blocks, with STOCK rad-convert (Radiance 2.10.1).
+gguf_exact plugin serves from the file's own blocks, with STOCK rad-convert (Radiance 2.12.1).
 
 It reads the GGUF header (and one small tensor, rope_freqs.weight) and runs
 
@@ -42,7 +42,7 @@ GGML_TYPES = {
     23: "iq4_xs", 24: "i8", 25: "i16", 26: "i32", 27: "i64", 28: "f64", 29: "iq1_m", 30: "bf16",
     34: "tq1_0", 35: "tq2_0", 39: "mxfp4",
 }
-# Stock 2.10.1 rad-convert imports these GGUF block types as planes with no recipe
+# Stock 2.12.1 rad-convert imports these GGUF block types as planes with no recipe
 # (core/format/checkpoint.cpp, ggml_plane_encoding); f32 and bf16 tensors are kept as they are.
 IMPORTED = {"q8_0", "q4_K", "q6_K", "q5_1", "iq2_xxs"}
 KEPT = {"f32", "bf16"}
@@ -200,7 +200,7 @@ def plan(path, tokenizer=None, allow_spm_as_bpe=False, log=print):
     log("types: " + ", ".join("%s %d" % (k, counts[k]) for k in sorted(counts)))
     if bad:
         raise GgufError(
-            "%d tensor(s) of block types stock rad-convert 2.10.1 does not import without a "
+            "%d tensor(s) of block types stock rad-convert 2.12.1 does not import without a "
             "recipe (it imports %s): %s%s" % (len(bad), ", ".join(sorted(IMPORTED)),
                                               ", ".join(bad[:8]), " ..." if len(bad) > 8 else ""))
 
@@ -267,7 +267,7 @@ def main(argv=None):
     ap.add_argument("--allow-spm-as-bpe", action="store_true",
                     help="convert a SentencePiece vocabulary without merges anyway")
     mode = ap.add_mutually_exclusive_group()
-    mode.add_argument("--docker", metavar="IMAGE", default="stilldeadcode/radiance:2.10.1",
+    mode.add_argument("--docker", metavar="IMAGE", default="stilldeadcode/radiance:2.12.1",
                       help="run rad-convert in this stock image (default %(default)s)")
     mode.add_argument("--local", action="store_true",
                       help="run rad-convert from PATH (set RADIANCE_HOME to the pack first)")
