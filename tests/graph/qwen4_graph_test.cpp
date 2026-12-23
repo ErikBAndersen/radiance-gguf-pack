@@ -164,6 +164,7 @@ TEST(the_ple_gathers_a_gguf_block_table_by_its_planes) {
         REQUIRE(g != nullptr);
         CHECK_EQ(pint(g, "group"), 32ll);
         CHECK_EQ(pint(g, "n_embd"), 32ll);
+        CHECK(pint(g, "vocab_offset") != 0);       /* not stated: stock's row reads 8- and 4-bit codes */
         CHECK_EQ(pint(g, "n_vocab"), (long long)pc.rows);
         REQUIRE_EQ(g->w.size(), (size_t)(book ? 3 : 2));
         CHECK_EQ(g->w[0], ple.w_table);
@@ -1160,7 +1161,11 @@ TEST(a_qwen4exp_gguf_at_swift_1_5_flash_next_q4_k_m_lints_clean) {
         /* The table's codes are q5_0's i5, gathered by embed_lookup_planes. */
         int gathers = 0;
         for (const RecOp& o : b.ops)
-            if (o.op == "embed_lookup_planes") ++gathers;
+            if (o.op == "embed_lookup_planes") {
+                ++gathers;
+                /* stated only for packed codes: it is what picks the pack's row (ggx_schemas.h) */
+                CHECK_EQ(pint(&o, "vocab_offset"), 0ll);
+            }
         CHECK(gathers >= 1);
         CHECK(find_w(b, "blk.5.ssm_tiled_out.weight") != nullptr);
         CHECK(find_w(b, "blk.4.ssm_tiled_out.weight") == nullptr);
