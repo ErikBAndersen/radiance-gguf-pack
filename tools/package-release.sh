@@ -14,7 +14,7 @@ VER=$(sed -n 's/^set(GGUF_PACK_VERSION "\([0-9A-Za-z.-]*\)")$/\1/p' "$PACK/CMake
 [ -n "$VER" ] || { echo "no GGUF_PACK_VERSION in CMakeLists.txt" >&2; exit 1; }
 NAME=radiance-gguf-pack-$VER-gfx1201
 H=$B/radiance_home
-for so in architectures/gguf_exact.so kernels/ggx_r4d.so kernels/ggx_host.so quantizers/ggx_import.so; do
+for so in architectures/gguf_exact.so architectures/gguf_exact_qwen4.so kernels/ggx_r4d.so kernels/ggx_host.so quantizers/ggx_import.so; do
   [ -f "$H/$so" ] || { echo "missing $H/$so (build with ROCm for ggx_r4d)" >&2; exit 1; }
 done
 grep -q 'build rc=0' "$B/build.rc" && ! grep -q 'ctest rc=[1-9]' "$B/build.rc" \
@@ -24,7 +24,7 @@ mkdir -p "$DIST"; DIST=$(cd "$DIST" && pwd)
 STAGE=$(mktemp -d); trap 'rm -rf "$STAGE"' EXIT
 R=$STAGE/$NAME
 mkdir -p "$R/architectures" "$R/kernels" "$R/quantizers" "$R/tools" "$R/examples" "$R/LICENSES"
-cp "$H/architectures/gguf_exact.so" "$R/architectures/"
+cp "$H/architectures/gguf_exact.so" "$H/architectures/gguf_exact_qwen4.so" "$R/architectures/"
 cp "$H/kernels/ggx_r4d.so" "$H/kernels/ggx_host.so" "$R/kernels/"
 cp "$H/quantizers/ggx_import.so" "$R/quantizers/"
 cp "$PACK/tools/gguf-exact-convert.py" "$R/tools/"
@@ -39,7 +39,7 @@ DIRTY=$(git -C "$PACK" status --porcelain -- . 2>/dev/null | head -1)
   printf '  "radiance_version": "2.13.0",\n  "radiance_abi": 53,\n  "radiance_image": "stilldeadcode/radiance:2.13.0",\n'
   printf '  "gpu_targets": ["gfx1201"],\n  "container_quant": "gguf_exact",\n  "plugins": [\n'
   first=1
-  for so in architectures/gguf_exact.so kernels/ggx_r4d.so kernels/ggx_host.so quantizers/ggx_import.so; do
+  for so in architectures/gguf_exact.so architectures/gguf_exact_qwen4.so kernels/ggx_r4d.so kernels/ggx_host.so quantizers/ggx_import.so; do
     [ $first = 1 ] || printf ',\n'; first=0
     printf '    { "path": "%s", "sha256": "%s" }' "$so" "$(sha256sum "$R/$so" | cut -d' ' -f1)"
   done

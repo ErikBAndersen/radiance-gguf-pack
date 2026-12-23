@@ -15,8 +15,9 @@ https://codeberg.org/StillDeadcode/radiance
 
 Most of this pack is Radiance code, used under its licence:
 
-- vendor/radiance/arch/ (rad_linear.h, rad_ggml.h, rad_block_attn_q.h,
-  rad_block_mlp_q.h): Radiance 2.13.0's arch/common headers, with the changes listed in
+- vendor/radiance/arch/ (rad_linear.h, rad_ggml.h, rad_block_attn_q.h, rad_block_mlp_q.h,
+  rad_block_gdn_q.h, rad_block_hc.h, rad_block_moe_q.h, rad_block_dflash2.h,
+  rad_block_dflash_common.h): Radiance 2.13.0's arch/common headers, with the changes listed in
   radiance-target.json.
 - vendor/libr4d/: Radiance 2.13.0's libr4d GGUF block family and the internal headers it needs
   (libr4d/, kernelcommon/), with the changes listed in radiance-target.json.
@@ -25,6 +26,10 @@ Most of this pack is Radiance code, used under its licence:
   radiance-target.json (see also "ggml" below).
 - arch/gguf_exact/gguf_exact.cpp: derived from Radiance's arch/qwen3 (as extended in the
   author's fork) and the plugin ABI's reference architectures.
+- arch/gguf_exact_qwen4/: Radiance 2.13.0's arch/qwen4exp_fp8, with the changes listed in
+  radiance-target.json.
+- tests/graph/qwen4_graph_test.cpp: derived from Radiance's tests of that plugin as extended in the
+  author's fork.
 - kernels/ggx_r4d/ and kernels/ggx_host/: row tables and exports written after Radiance's libr4d
   and libref registries.
 

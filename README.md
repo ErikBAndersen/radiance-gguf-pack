@@ -128,7 +128,7 @@ server:
 
 and mount it at `/plugins` (`-v $PWD/radiance-gguf-pack-2.13.0-r0.1.0-gfx1201:/plugins:ro`).
 `examples/serve-docker.sh` does both. `rad-info --plugins` in the same container lists
-`gguf_exact`, `ggx_r4d`, `ggx_host` and `ggx_import`.
+`gguf_exact`, `gguf_exact_qwen4`, `ggx_r4d`, `ggx_host` and `ggx_import`.
 
 Release names give the Radiance release first, then the pack's own version: 2.13.0-r0.1.0 is
 release 0.1.0 of the pack, for Radiance 2.13.0 (plugin ABI 53). It is built for that release only;
@@ -190,8 +190,8 @@ and a weight whose rows differ is refused by name. It is the pattern
   dequantiser for them, and it reads a weight's values before it calls any quantiser, so no plugin
   is reached; these need a change in Radiance's converter. f16 matrices are not block-coded and
   are not the importer's.
-- **One file.** A part of a split GGUF is refused by name; join the parts first (llama.cpp's
-  `gguf-split --merge`). A path with a comma cannot be written in a rule.
+- **Splits.** Name the first part; the importer opens the others beside it. A later part is refused
+  by name. A path with a comma cannot be written in a rule.
 - **Float tensors** (norms, an f32 or bf16 matrix) are declined, and `rad-convert` keeps them as
   they are, as without the rule. `rad-convert` treats a rule that declines a GGUF *block* tensor as
   an error, so a block tensor the importer cannot take stops the conversion; nothing is quantised
@@ -200,6 +200,40 @@ and a weight whose rows differ is refused by name. It is the pattern
   row first. It was tested on the host only (synthetic files of every type; see CHANGELOG for
   what was run); no container written this way has been served on a card yet.
 
+## Qwen4 (`qwen4exp`) files
+
+New in this draft, **checked on the host only**: `gguf_exact_qwen4` is stock's `qwen4exp_fp8`
+plugin with the reading of a GGUF's own blocks added. It claims `qwen4exp` containers stamped
+`gguf_exact`; every other Qwen4 container still goes to stock's plugin.
+
+```sh
+python3 $P/tools/gguf-exact-convert.py --plugins $P \
+    --table /srv/models/Qwen4-35B-A3B-engram-Q8_0.gguf \
+    /srv/models/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf -o /srv/models/qwen4-ud-q4_k_xl.exact.rad
+```
+
+- **Splits:** name the first part; the others are read beside it. `--table FILE` puts the n-gram
+  table's own GGUF where the split's last part belongs, for uploads that ship it as a separate
+  file. The table is copied beside the container for the conversion and the copy is removed after.
+- **As stored:** the experts, the delta net, attention, the residual stream's fused matrices, the
+  token and n-gram tables, the head and the MTP block. The importer finds them behind the names the
+  plugin declares: one expert of a layer's stack, the rows stock's reader cuts from fused tensors,
+  and the delta net's value heads in the release's order.
+- **`ssm_out` in the file's order:** a K-quant block spans two value heads, so its columns cannot be
+  put back in the release's order without quantising again. The plugin keeps the file's order and
+  moves the input instead, with an op of the pack's own (`unit_transpose`).
+- **Cast to bf16:** a few small matrices the graph reads as floats (`*_hc_down`, `*_hc_up`,
+  `*_hc_inject`, `mtp.fc_*`, `ssm_ab`, `ple_conv`, `qsa_qk`). The convert log lists them.
+- **MTP drafting** (`num-speculative-tokens`) uses the file's own block; `--no-mtp` leaves it out.
+- **`RADIANCE_GGML_CHAIN=1`** lets the GGUF rows of both bands chain with the step. The author's fork
+  measured decode 111.0 -> 114.3 tok/s with it on Radiance 2.11.0, together with a change to a stock
+  row that the pack cannot make. With the pack it is not measured.
+
+What was checked, without a card: every one of the 21,180 block weights stock `rad-convert` + the pack
+wrote from Qwen4-35B-A3B UD-Q4_K_XL is the file's block bytes, and stock's `rad-kbench --graph`
+declares the same ops with the same parameters as the author's fork on the same container. **No Qwen4
+token has been served by the pack yet, and there is no speed figure.**
+
 ## Limits
 
 - **Block types:** q8_0, q4_K, q6_K, q5_1 and iq2_xxs are imported by stock `rad-convert` 2.13.0
@@ -207,9 +241,10 @@ and a weight whose rows differ is refused by name. It is the pattern
   and iq1_m go through the pack's importer rule (new in this draft, host-tested only). f32 and bf16
   tensors are kept. q1_0, q2_0, tq1_0, tq2_0, mxfp4 and f16 matrices are refused by tensor name:
   the card kernels read q1_0 and q2_0, but stock's converter cannot read those files.
-- **Architectures:** llama.cpp's `llama` (Llama 3.x, Mistral) and `qwen3` (dense). Qwen4 GGUFs
-  come in the next release (r0.2.0); they need converter fixes in Radiance itself.
-- **Nothing is cast:** every weight is served as the file stores it. The convert log shows the
+- **Architectures:** llama.cpp's `llama` (Llama 3.x, Mistral), `qwen3` (dense) and `qwen4exp`
+  (Qwen4-35B-A3B and its fine-tunes, Qwen3.8-Flash-Next). `qwen35` and `glm5-next` files need a
+  reader in Radiance's converter first.
+- **Nothing is cast** for `llama` and `qwen3`: every weight is served as the file stores it. The convert log shows the
   plan (`exact as the file holds them`, `cast`). A tensor that cannot be served as stored is
   refused, not silently converted.
 - **Speed:** exact serving can be slower than a native container. On Mistral-7B, native 4-bit
@@ -233,7 +268,9 @@ tools/package-release.sh build dist
 ```
 
 The builder needs ROCm with clang for gfx1201 (the same toolchain family as the image's runtime),
-CMake 3.21 or newer, Ninja and Python 3. `tools/dev/` holds the scripts used for the measurements
+CMake 3.21 or newer, Ninja and Python 3. `ctest -L emu` runs the card kernels on a host emulator
+(minutes). `CMAKE_ARGS=-DGGUF_PACK_RADIANCE_SRC=DIR` adds the graph lint of the Qwen4 plugin, which
+needs the headers of a Radiance source tree. `tools/dev/` holds the scripts used for the measurements
 on the author's machine; their paths are local.
 
 It is built against the SDK in the stock image only, never against Radiance's sources. The copies

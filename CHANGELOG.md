@@ -2,8 +2,8 @@
 
 ## 2.13.0-r0.1.0 (DRAFT, unreleased)
 
-The pack ported from Radiance 2.12.1 to Radiance 2.13.0 (commit fdf733d9, plugin ABI 53). What the
-pack serves is unchanged by the port. The 2.11.0 and 2.12.1 ports below were never released, so
+The pack ported from Radiance 2.12.1 to Radiance 2.13.0 (commit fdf733d9, plugin ABI 53), and Qwen4
+GGUFs added. The 2.11.0 and 2.12.1 ports below were never released, so
 this entry follows from 2.10.1-r0.1.0 through them. **Nothing here was measured on a card: no
 speed, no fidelity, no served token.** It was built and its host tests run against an SDK
 installed from a source build of the unmodified v2.13.0 tree (gfx1201, FFmpeg off), because no
@@ -12,6 +12,24 @@ default, and a build against that image is the one to release.
 
 ### Added
 
+- **Qwen4 GGUFs** (`gguf_exact_qwen4`, `arch/gguf_exact_qwen4/`): stock's `qwen4exp_fp8` with the series'
+  serving of a GGUF's own blocks, against stock 2.13.0 with no core change. Three things the series
+  did in Radiance itself are done in the pack: a fused `hc_*_down_inject` is one weight issued as two
+  runs of rows; an `ssm_out` whose blocks span two value heads goes behind `unit_transpose`, an op the
+  pack's kernel libraries export the schema of; and an n-gram table of packed codes (Q5_0) is read by
+  a row of the pack's under stock's `embed_lookup_planes`, which stock's row declines.
+- `ggx` reads `qwen4exp` files and splits (the other parts beside the first), and resolves the names
+  that plugin declares. `tools/gguf-exact-convert.py` takes `qwen4exp`, splits, `--table FILE` and
+  `--no-mtp`.
+- **Q4_K kernels** from the author's Muse Glimmer branch, merged into the vendored GGUF kernel beside
+  the block types it had: the bf16 WMMA at up to 48 rows from a crossover, multi-row forms, prefill
+  windows of 3 and 4 rows. `RADIANCE_GG_Q4K_WMMA=0 RADIANCE_GG_Q4K_WM_MT=3 R4D_GG_K1=0` gives the
+  series' bits. The Q5_K and Q6_K word decoders and the half-wave one-token row are in too.
+- `RADIANCE_GGML_CHAIN=1` chains the GGUF rows of both bands (off by default).
+- Tests: `ctest -L emu` (the vendored card kernels on a host SIMT emulator, against the definitions and
+  against outputs recorded from the series' kernels), `qwen4_graph_test` (the declared graph linted at
+  the Qwen4-35B-A3B and Flash-Next shapes; needs `GGUF_PACK_RADIANCE_SRC`), and qwen4exp cases in
+  `ggx_import` and `gguf_exact_convert`.
 - **The importer quantiser `ggx`** (`quantizers/ggx_import.so`, `quant/ggx_import/`). Stock
   `rad-convert` writes a GGUF tensor's blocks as their planes by itself for q8_0, q4_K, q6_K, q5_1
   and iq2_xxs only; with the rule `--quant '*=ggx:src=FILE.gguf'` the pack now writes the file's
@@ -19,8 +37,7 @@ default, and a build against that image is the one to release.
   iq2_s, iq3_xxs, iq3_s, iq1_s and iq1_m too (and for stock's five, with the same planes). Nothing
   is quantised: the f32 `rad-convert` hands over is a check against the pack's dequantisation of
   the same blocks, and a weight that fails it is refused by name. It reads the GGUF's header and
-  tensor table itself (`ggx_gguf.h`, versions 2 and 3, one file: a part of a split GGUF is refused
-  by name) and finds a weight's tensors by the names `gguf_exact` declares (`ggx_names.h`: fused
+  tensor table itself (`ggx_gguf.h`, versions 2 and 3) and finds a weight's tensors by the names `gguf_exact` declares (`ggx_names.h`: fused
   q|k|v and gate|up, their parts, a tied head, the plugin's probes).
 - `tools/gguf-exact-convert.py` adds that rule by itself when a tensor needs it (`--importer
   auto|always|never`), and no longer refuses such files. `gguf_exact`'s refusal of a tensor
