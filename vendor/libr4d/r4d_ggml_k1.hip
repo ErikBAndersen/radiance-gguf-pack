@@ -205,7 +205,7 @@ __device__ __forceinline__ void k1_stage(const GgK1Args& A, uint32_t* xs, float*
 template <int T, class CH = R4dUnchained>
 __global__ __launch_bounds__(kK1Threads) void gg_k1_kernel(GgK1Args A) {
     using B = K1<T>;
-    extern __shared__ __attribute__((aligned(16))) uint8_t k1_smem[];
+    GG_DYN_LDS(uint8_t, k1_smem);
     uint32_t* xs = (uint32_t*)k1_smem;
     float* xsum = (float*)(k1_smem + 2 * (long long)A.K);
     const int lane = (int)threadIdx.x & 31, wave = (int)threadIdx.x >> 5;

@@ -1,9 +1,10 @@
 /* r4d_ds41_ggml_mr.h -- the entry of the decode band's multi-row form (r4d_ds41_ggml_mr.hip),
  * called by gg_gemm (r4d_ds41_ggml.hip) for gemm_nt_ggml / logits_gemm_ggml at M <= kGgDecodeRows.
  *
- * Taken where the measured table (r4d_ds41_gg_mr_forms.h) has the call's (type, N, K, M): the stock kernel
- * everywhere else. r4d_gg_mr_set(0) (exported, r4d_selftest's stock reference) is the stock kernel throughout;
- * r4d_gg_mr_pin (bench / test hook, exported) forces a form. */
+ * Taken where the measured table (r4d_ds41_gg_mr_forms.h), or a forms file named by RADIANCE_GG_MR_FORMS (read
+ * once, ahead of the table), has the call's (type, N, K, M): the stock kernel everywhere else. r4d_gg_mr_set(0)
+ * (exported, r4d_selftest's stock reference) is the stock kernel throughout; r4d_gg_mr_pin (bench / test hook,
+ * exported) forces a form. */
 #ifndef R4D_DS41_GGML_MR_H
 #define R4D_DS41_GGML_MR_H
 
@@ -26,7 +27,7 @@ struct R4dGgMrCall {
     bool chain = false;   /* the row's `chain` parameter: the chained form (r4d_chain.h) */
 };
 
-/* r4d_gg_mr_gemm's answer for a call the form does not take (a block type other than q5_K / q6_K / q8_0,
+/* r4d_gg_mr_gemm's answer for a call the form does not take (a block type other than q4_K / q5_K / q6_K / q8_0,
  * M past 48, a shape whose LDS would not fit): the caller runs the stock kernel. */
 constexpr int R4D_GG_MR_DECLINE = 1;
 

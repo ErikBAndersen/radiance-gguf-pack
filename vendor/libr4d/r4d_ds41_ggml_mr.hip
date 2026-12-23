@@ -65,7 +65,11 @@
  *  are skipped by their lanes, as gg_row's V < U1 test skips them.
  *
  *  r4d_selftest --mrcheck byte-compares this form against the stock path at every DeepSeek-V4.1 dense TP4
- *  shape, q5_K / q6_K / q8_0, M = 1..48; tests/r4d_emu's ds41mr runs both kernels on the host emulator.
+ *  shape, q5_K / q6_K / q8_0, and at Muse Glimmer 1.5's (Meta's INT4 GGUF: q4_K, its head too), M = 1..48;
+ *  tests/r4d_emu's ds41mr runs both kernels on the host emulator.
+ *
+ *  q4_K is Q5_K without the high bits: the same unit (one l-range of 8 over a 64-value chunk pair), the same goff,
+ *  the same d / dmin / scale_min_k4 words, so it takes Q5_K's index math and its 8-byte loads.
  */
 #define R4D_GG_BLOCKS_ONLY 1
 #include "r4d_ds41_ggml.hip"
@@ -73,6 +77,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 namespace {
 
@@ -96,7 +101,7 @@ struct GgMrArgs {
 
 /* ------------------------------------------------------------------ weight words
  * Gg<T>::load's dwords, the same bytes in the same order, by 8-byte loads at the blocks' 2-byte (q6_K, q8_0) or
- * 4-byte (q5_K) alignment: the device runs with unaligned access enabled, as Gg<IQ2_XXS>::load_w relies on. */
+ * 4-byte (q4_K, q5_K) alignment: the device runs with unaligned access enabled, as Gg<IQ2_XXS>::load_w relies on. */
 __device__ __forceinline__ void mr_b64(const uint8_t* p, uint32_t* r) {
     const gg_u32x2 v = *(gg_gu64a2)(const void*)p;
     r[0] = v.x;
@@ -124,6 +129,13 @@ __device__ __forceinline__ void mr_load(const uint8_t* b, int u, uint32_t* r) {
         mr_b64(b + 16 + l0, r + 4);
         mr_b64(b + 48 + 64 * jp + l0, r + 6);
         mr_b64(b + 80 + 64 * jp + l0, r + 8);
+    } else if constexpr (T == GG_Q4_K) {
+        /* d, dmin, scales[12] (r[0..3]); qs of the chunk pair's two chunks at l0 (r[4..5], r[6..7]) */
+        const int jp = u >> 2, l0 = 8 * (u & 3);
+        mr_b64(b, r);
+        mr_b64(b + 8, r + 2);
+        mr_b64(b + 16 + 64 * jp + l0, r + 4);
+        mr_b64(b + 48 + 64 * jp + l0, r + 6);
     } else {
         Gg<T>::load(b, u, r);
     }
@@ -135,8 +147,8 @@ __device__ __forceinline__ void mr_piece(int k, int& U, int& G) {
     if constexpr (Gg<T>::QK == 32) {                  /* q8_0, iq4_nl, the float form: goff = 8 g */
         U = k >> 5;
         G = (k >> 3) & 3;
-    } else if constexpr (T == GG_Q5_K || T == GG_Q6_K) {
-        /* goff = 128 (u >> 2) + 32 g + 8 (u & 3) (Q5_K's 64 (g >> 1) + 32 (g & 1) is 32 g) */
+    } else if constexpr (T == GG_Q4_K || T == GG_Q5_K || T == GG_Q6_K) {
+        /* goff = 128 (u >> 2) + 32 g + 8 (u & 3) (Q4_K's and Q5_K's 64 (g >> 1) + 32 (g & 1) is 32 g) */
         const int q = (k >> 3) & 31;
         U = 8 * (k >> 8) + 4 * (q >> 4) + (q & 3);
         G = (q >> 2) & 3;
@@ -214,7 +226,7 @@ __global__ __launch_bounds__(kMrThreads) void gg_mr_kernel(GgMrArgs A) {
     if (CH::on) r4d_chain_wait();
     static_assert(H == 1 || H == 2 || H == 4 || H == 8, "row slots a wave");
     constexpr int LPR = 32 / H, VPS = 32 * LPR, PD = mr_pd<MT, R>();
-    extern __shared__ __attribute__((aligned(16))) float mr_xs[];
+    GG_DYN_LDS(float, mr_xs);
     float* const xs = mr_xs;
     const int lane = (int)threadIdx.x & 31, wave = (int)threadIdx.x >> 5, nw = (int)blockDim.x >> 5;
     const int g = lane / LPR, i = lane - g * LPR;
@@ -352,12 +364,14 @@ int mr_launch_t(RadStream s, int H, int R, int MT, const GgMrArgs& A, dim3 grid,
     return R4D_GG_MR_DECLINE;
 }
 
-/* `chain`: the chained forms (r4d_chain.h). */
+/* `chain`: the chained forms (r4d_chain.h). The emulator holds the plain forms only. f32 out (logits_gemm_ggml):
+ * the heads in view, q6_K (DeepSeek-V4.1's 2.25 bpw .rad) and q4_K (Meta's INT4 Muse Glimmer GGUF). */
 int mr_launch(RadStream s, int ty, bool f32out, int H, int R, int MT, const GgMrArgs& A, dim3 grid, unsigned thr,
-              unsigned lds, bool chain = false) {
+              unsigned lds, [[maybe_unused]] bool chain = false) {
 #define MR_T(T, OT) (chain ? mr_launch_t<T, OT, r4dchain>(s, H, R, MT, A, grid, thr, lds)                            : mr_launch_t<T, OT>(s, H, R, MT, A, grid, thr, lds))
-    if (f32out) return ty == GG_Q6_K ? MR_T(GG_Q6_K, float) : R4D_GG_MR_DECLINE;
+    if (f32out) return ty == GG_Q6_K ? MR_T(GG_Q6_K, float) : ty == GG_Q4_K ? MR_T(GG_Q4_K, float) : R4D_GG_MR_DECLINE;
     switch (ty) {
+    case GG_Q4_K: return MR_T(GG_Q4_K, uint16_t);
     case GG_Q5_K: return MR_T(GG_Q5_K, uint16_t);
     case GG_Q6_K: return MR_T(GG_Q6_K, uint16_t);
     case GG_Q8_0: return MR_T(GG_Q8_0, uint16_t);
@@ -406,7 +420,63 @@ struct MrTab {
 };
 #include "r4d_ds41_gg_mr_forms.h"
 
+/* RADIANCE_GG_MR_FORMS=<file> (a bench and test knob): more measured forms, read once at the first call and
+ * consulted ahead of the compiled table, so forms measured on a card (tools/gg_mr_forms.py --runtime from that
+ * card's r4d_selftest --perfmr, before r4d_ds41_gg_mr_forms.h is regenerated) can be served without a rebuild.
+ * One form a line, "type f32 N K m_lo m_hi H R MT WN" (type q4_K, q5_K, q6_K or q8_0; '#' starts a comment).
+ * Every form has the stock kernel's bytes (the exactness argument above), so a form here moves speed only.
+ * The count read, and every line not taken, are printed to stderr. */
+const char* fmt_skipped(int n) {
+    static char b[64];
+    std::snprintf(b, sizeof b, "; %d line(s) skipped", n);
+    return b;
+}
+const std::vector<MrTab>& mr_env_forms() {
+    static const std::vector<MrTab> forms = [] {
+        std::vector<MrTab> v;
+        const char* path = std::getenv("RADIANCE_GG_MR_FORMS");
+        if (!path || !*path) return v;
+        FILE* f = std::fopen(path, "r");
+        if (!f) { std::fprintf(stderr, "ggx_r4d: RADIANCE_GG_MR_FORMS=%s: cannot open; no extra forms\n", path); return v; }
+        char line[512];
+        int ln = 0, skipped = 0;
+        while (std::fgets(line, sizeof line, f)) {
+            ++ln;
+            char* hash = std::strchr(line, '#');
+            if (hash) *hash = 0;
+            for (size_t e = std::strlen(line); e > 0 && (line[e - 1] == '\n' || line[e - 1] == '\r' || line[e - 1] == ' '); --e)
+                line[e - 1] = 0;
+            char ty[16] = { 0 };
+            MrTab t{};
+            const int n = std::sscanf(line, "%15s %d %d %d %d %d %d %d %d %d", ty, &t.f32, &t.N, &t.K, &t.m_lo, &t.m_hi,
+                                      &t.H, &t.R, &t.MT, &t.WN);
+            if (n <= 0) continue;   /* a blank or comment line */
+            t.ty = !std::strcmp(ty, "q4_K") ? GG_Q4_K : !std::strcmp(ty, "q5_K") ? GG_Q5_K
+                 : !std::strcmp(ty, "q6_K") ? GG_Q6_K : !std::strcmp(ty, "q8_0") ? GG_Q8_0 : -1;
+            const bool ok = n == 10 && t.ty >= 0 && (t.f32 == 0 || t.f32 == 1) && t.N > 0 && t.K > 0 && t.m_lo >= 1 &&
+                            t.m_hi >= t.m_lo && t.m_hi <= kMrMaxM && (t.H == 1 || t.H == 2 || t.H == 4) &&
+                            (t.R == 1 || t.R == 2) && t.MT >= 0 && t.WN >= 0;
+            if (!ok) {
+                ++skipped;
+                std::fprintf(stderr, "ggx_r4d: RADIANCE_GG_MR_FORMS=%s:%d: not a form, skipped: %s\n", path, ln, line);
+                continue;
+            }
+            v.push_back(t);
+        }
+        std::fclose(f);
+        std::fprintf(stderr, "ggx_r4d: RADIANCE_GG_MR_FORMS=%s: %zu multi-row form(s) ahead of the compiled table's %d%s\n",
+                     path, v.size(), (int)R4D_GG_MR_FORMS_N, skipped ? fmt_skipped(skipped) : "");
+        return v;
+    }();
+    return forms;
+}
+
 bool mr_tab(const R4dGgMrCall& c, int* H, int* R, int* cap, int* WN) {
+    for (const MrTab& t : mr_env_forms())
+        if (t.ty == c.ty && t.f32 == (c.f32out ? 1 : 0) && t.N == c.N && t.K == c.K && c.M >= t.m_lo && c.M <= t.m_hi) {
+            *H = t.H; *R = t.R > 0 ? t.R : 1; *cap = t.MT; *WN = t.WN;
+            return true;
+        }
     for (const MrTab& t : kMrForms)
         if (t.H > 0 && t.ty == c.ty && t.f32 == (c.f32out ? 1 : 0) && t.N == c.N && t.K == c.K && c.M >= t.m_lo &&
             c.M <= t.m_hi) {
@@ -483,9 +553,9 @@ static int mr_decline(RadStream s, const R4dGgMrCall& c) {
 }
 
 int r4d_gg_mr_gemm(RadStream s, const R4dGgMrCall& c) {
-    if (c.ty != GG_Q5_K && c.ty != GG_Q6_K && c.ty != GG_Q8_0) return mr_decline(s, c);
+    if (c.ty != GG_Q4_K && c.ty != GG_Q5_K && c.ty != GG_Q6_K && c.ty != GG_Q8_0) return mr_decline(s, c);
     if (c.M < 1 || c.M > kMrMaxM || c.N < 1 || c.K < 1) return mr_decline(s, c);
-    if (c.ty == GG_Q5_K && ((uintptr_t)c.w & 3u)) return R4D_GG_MR_DECLINE;
+    if ((c.ty == GG_Q4_K || c.ty == GG_Q5_K) && ((uintptr_t)c.w & 3u)) return R4D_GG_MR_DECLINE;
     MrForm f{};
     if (!mr_pick(c, &f)) return mr_decline(s, c);
     GgMrArgs A{};

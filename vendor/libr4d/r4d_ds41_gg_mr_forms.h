@@ -6,13 +6,16 @@
  * (mean form / stock time) without losing in any run. MT cap / WN 0 = the form's rule. Notes give the stock
  * time and the form's change a measured M.
  *
- * Sources (r4d_selftest --perfmr on one R9700, gfx1201, card 0; rot = rotated weight copies, mean of
- * 100, cold = 256 MiB flushed before each launch, median of 30):
+ * Sources:
  *   build/mrbench/mr-rot1.txt (660 MRPERF)
  *   build/mrbench/mr-rot2.txt (660 MRPERF)
  *   build/mrbench/mr-cold.txt (660 MRPERF)
- * 271 entries. */
-#define R4D_GG_MR_FORMS_N 271
+ *   build/mrbench/gl-q2-rot1.txt (96 MRPERF)
+ *   build/mrbench/gl-q2-rot2.txt (96 MRPERF)
+ *   build/mrbench/gl-q2-cold.txt (96 MRPERF)
+ *   merged: 271 entries of libr4d/r4d_ds41_gg_mr_forms.h for keys these sources do not measure
+ * 301 entries. */
+#define R4D_GG_MR_FORMS_N 301
 static const MrTab kMrForms[] = {
     /* type   f32      N       K  M lo  M hi  H  R  MT cap WN */
     { GG_Q8_0, 0,   1024,   5120,   1,   1, 2, 1,   0, 0 },   /* q8_0 tp4_shexp_gate_up_r1 H2R1: M1 15.2us -4% */
@@ -286,4 +289,34 @@ static const MrTab kMrForms[] = {
     { GG_Q6_K, 1,  64640,   5120,  24,  24, 2, 2,   0, 0 },   /* q6_K tp2_head H2R2: M24 3665.5us -32% */
     { GG_Q6_K, 1,  64640,   5120,  32,  32, 2, 2,   0, 0 },   /* q6_K tp2_head H2R2: M32 4850.8us -34% */
     { GG_Q6_K, 1,  64640,   5120,  48,  48, 2, 2,   0, 0 },   /* q6_K tp2_head H2R2: M48 7238.2us -32% */
+    { GG_Q4_K, 0,    256,   6656,   1,   5, 1, 1,   0, 0 },   /* q4_K gl_attn_kv H1R1: M1 12.3us -18%, M2 14.3us -12%, M3 16.4us -7%, M4 18.2us -5%, M5 21.7us -4% */
+    { GG_Q4_K, 0,    256,   6656,  10,  16, 1, 1,   0, 0 },   /* q4_K gl_attn_kv H1R1: M10 35.6us -7%, M11 38.3us -10%, M12 39.2us -8%, M13 41.8us -45%, M14 42.7us -46%, M15 45.2us -51%, M16 46.3us -52% */
+    { GG_Q4_K, 0,   4096,   6656,   1,   1, 4, 1,  12, 0 },   /* q4_K gl_attn_q H4R1c12: M1 55.4us -32% */
+    { GG_Q4_K, 0,   4096,   6656,   2,   2, 2, 1,   0, 0 },   /* q4_K gl_attn_q H2R1: M2 66.1us -31% */
+    { GG_Q4_K, 0,   4096,   6656,   3,   3, 4, 1,   0, 8 },   /* q4_K gl_attn_q H4R1w8: M3 63.4us -16% */
+    { GG_Q4_K, 0,   4096,   6656,   4,  16, 2, 2,   0, 0 },   /* q4_K gl_attn_q H2R2: M4 78.0us -27%, M5 79.1us -11%, M6 87.8us -20%, M7 97.0us -14%, M8 115.2us -28%, M9 186.0us -42%, M10 188.5us -42%, M11 198.3us -44%, M12 206.4us -46%, M13 217.6us -35%, M14 225.5us -37%, M15 236.6us -39%, M16 246.1us -41% */
+    { GG_Q4_K, 0,   6656,   4096,   2,   3, 2, 1,   0, 0 },   /* q4_K gl_attn_o H2R1: M2 61.6us -29%, M3 66.8us -23% */
+    { GG_Q4_K, 0,   6656,   4096,   4,  16, 2, 2,   0, 0 },   /* q4_K gl_attn_o H2R2: M4 75.6us -24%, M5 83.8us -15%, M6 92.8us -21%, M7 101.9us -17%, M8 110.9us -22%, M9 166.1us -32%, M10 184.6us -39%, M11 192.3us -41%, M12 200.5us -43%, M13 207.8us -30%, M14 215.6us -33%, M15 227.2us -37%, M16 235.5us -37% */
+    { GG_Q4_K, 0,   6656,  19968,   1,   2, 2, 1,   0, 0 },   /* q4_K gl_ffn_down H2R1: M1 220.7us -32%, M2 283.8us -31% */
+    { GG_Q4_K, 0,   6656,  19968,   3,   4, 2, 2,   0, 0 },   /* q4_K gl_ffn_down H2R2: M3 259.7us -11%, M4 333.0us -22% */
+    { GG_Q4_K, 0,   6656,  19968,   6,  16, 2, 2,   0, 0 },   /* q4_K gl_ffn_down H2R2: M6 389.6us -13%, M7 435.7us -8%, M8 524.0us -23%, M9 736.5us -25%, M10 773.1us -28%, M11 824.0us -32%, M12 865.8us -35%, M13 916.6us -22%, M14 951.5us -25%, M15 1031.9us -30%, M16 1109.0us -34% */
+    { GG_Q4_K, 0,  39936,   6656,   1,   1, 4, 2,   0, 0 },   /* q4_K gl_ffn_gate_up mr-rule: M1 390.2us -27% */
+    { GG_Q4_K, 0,  39936,   6656,   2,   2, 4, 1,  12, 0 },   /* q4_K gl_ffn_gate_up H4R1c12: M2 597.1us -39% */
+    { GG_Q4_K, 0,  39936,   6656,   3,   3, 2, 2,   0, 0 },   /* q4_K gl_ffn_gate_up H2R2: M3 526.5us -20% */
+    { GG_Q4_K, 0,  39936,   6656,   4,   6, 4, 2,   0, 0 },   /* q4_K gl_ffn_gate_up mr-rule: M4 688.8us -32%, M5 711.3us -14%, M6 796.4us -23% */
+    { GG_Q4_K, 0,  39936,   6656,   7,   7, 2, 2,   0, 0 },   /* q4_K gl_ffn_gate_up H2R2: M7 892.7us -17% */
+    { GG_Q4_K, 0,  39936,   6656,   8,   8, 4, 2,   0, 0 },   /* q4_K gl_ffn_gate_up mr-rule: M8 1133.9us -34% */
+    { GG_Q4_K, 0,  39936,   6656,   9,   9, 2, 2,   0, 0 },   /* q4_K gl_ffn_gate_up H2R2: M9 1659.2us -37% */
+    { GG_Q4_K, 0,  39936,   6656,  10,  10, 4, 2,   0, 0 },   /* q4_K gl_ffn_gate_up mr-rule: M10 1645.0us -37% */
+    { GG_Q4_K, 0,  39936,   6656,  11,  11, 2, 2,   0, 0 },   /* q4_K gl_ffn_gate_up H2R2: M11 1748.5us -40% */
+    { GG_Q4_K, 0,  39936,   6656,  12,  12, 4, 2,   0, 0 },   /* q4_K gl_ffn_gate_up mr-rule: M12 1836.8us -43% */
+    { GG_Q4_K, 0,  39936,   6656,  13,  16, 2, 2,   0, 0 },   /* q4_K gl_ffn_gate_up H2R2: M13 1927.3us -30%, M14 2015.5us -32%, M15 2104.4us -35%, M16 2189.0us -37% */
+    { GG_Q4_K, 1, 202048,   6656,   1,   1, 4, 2,   0, 0 },   /* q4_K gl_head mr-rule: M1 2127.4us -32% */
+    { GG_Q4_K, 1, 202048,   6656,   2,   3, 2, 2,   0, 0 },   /* q4_K gl_head H2R2: M2 3130.7us -41%, M3 2800.7us -23% */
+    { GG_Q4_K, 1, 202048,   6656,   4,   4, 4, 2,   0, 0 },   /* q4_K gl_head H4R2: M4 3599.8us -34% */
+    { GG_Q4_K, 1, 202048,   6656,   5,   6, 4, 2,   0, 8 },   /* q4_K gl_head H4R2w8: M5 3735.0us -17%, M6 4157.5us -24% */
+    { GG_Q4_K, 1, 202048,   6656,   7,   8, 4, 2,   0, 0 },   /* q4_K gl_head H4R2: M7 4655.5us -20%, M8 5581.6us -33% */
+    { GG_Q4_K, 1, 202048,   6656,   9,   9, 4, 2,   0, 8 },   /* q4_K gl_head H4R2w8: M9 8170.1us -38% */
+    { GG_Q4_K, 1, 202048,   6656,  10,  12, 4, 2,   0, 0 },   /* q4_K gl_head H4R2: M10 8067.5us -37%, M11 8609.8us -40%, M12 9036.9us -43% */
+    { GG_Q4_K, 1, 202048,   6656,  13,  16, 2, 2,   0, 0 },   /* q4_K gl_head H2R2: M13 9544.5us -30%, M14 9984.7us -33%, M15 10461.9us -36%, M16 10913.0us -38% */
 };

@@ -1,0 +1,148 @@
+GOLD q8_0 gemm M=1 0a52cad0f069d41e
+GOLD q8_0 gemm M=3 b7e004c65047cdec
+GOLD q8_0 gemm M=60 cdc5911314e85d3d
+GOLD q8_0 logits M=3 0f22f632252e26f3
+GOLD q8_0 moe T=4 b4d4ad8ff3c8b9aa
+GOLD q8_0 moe T=150 16f41b5531d0ae01
+GOLD q8_0 embed 58478298a4087e37
+GOLD q4_0 gemm M=1 4823b18ee528106b
+GOLD q4_0 gemm M=3 ee164d41d27f82cb
+GOLD q4_0 gemm M=60 2d2042c34e6d5681
+GOLD q4_0 logits M=3 db5f313aabbf43fb
+GOLD q4_0 moe T=4 4165c57ec7a55bed
+GOLD q4_0 moe T=150 105f2d1fd50d52f2
+GOLD q4_0 embed e4f64890c8795e69
+GOLD q4_1 gemm M=1 cfe953fae11159cb
+GOLD q4_1 gemm M=3 b6df9a2c32978059
+GOLD q4_1 gemm M=60 a41f2f27a225bb9f
+GOLD q4_1 logits M=3 e04aaf2bc4818112
+GOLD q4_1 moe T=4 8fd0fb56fcff4555
+GOLD q4_1 moe T=150 b33f4a74aba52971
+GOLD q4_1 embed 68a6517023ed14e0
+GOLD q5_0 gemm M=1 88cc1a8656889831
+GOLD q5_0 gemm M=3 10cc15a6c390f97c
+GOLD q5_0 gemm M=60 36b80b112354e175
+GOLD q5_0 logits M=3 ba7c1dcc059c95d0
+GOLD q5_0 moe T=4 935626d824bf1f8f
+GOLD q5_0 moe T=150 44f7d74c296c9b8f
+GOLD q5_0 embed b7f8fb4f550def7b
+GOLD q5_1 gemm M=1 549d35533b233300
+GOLD q5_1 gemm M=3 f27d91e4bf023660
+GOLD q5_1 gemm M=60 138c3a42919d969f
+GOLD q5_1 logits M=3 b0e1ed3ab9781f9d
+GOLD q5_1 moe T=4 3bd606e2610ce391
+GOLD q5_1 moe T=150 fc8c85f508383025
+GOLD q5_1 embed bc7049df6ebdb3be
+GOLD q2_K gemm M=1 24204528e037feba
+GOLD q2_K gemm M=3 a3d3d166f8b05533
+GOLD q2_K gemm M=60 d78441ebb0b24d79
+GOLD q2_K logits M=3 16651264a4a64505
+GOLD q2_K moe T=4 c80ba6950d1002e6
+GOLD q2_K moe T=150 30ec971c9e0059d2
+GOLD q2_K embed 94d761a061506673
+GOLD q3_K gemm M=1 c77b24c269f8b454
+GOLD q3_K gemm M=3 08cdd1d8929a44c8
+GOLD q3_K gemm M=60 9cdd37febb68058e
+GOLD q3_K logits M=3 4d4f040cf413c345
+GOLD q3_K moe T=4 b8ef2c0a3d2d9bf1
+GOLD q3_K moe T=150 dc9998637516b7d3
+GOLD q3_K embed 94875404e69ef875
+GOLD q4_K gemm M=1 86f4df18ea3dd5bf
+GOLD q4_K gemm M=3 1c36c83a6d8b20c1
+GOLD q4_K gemm M=60 8a50ce063c142067
+GOLD q4_K logits M=3 9572ac514a85bbc1
+GOLD q4_K moe T=4 38abb97bb857aea8
+GOLD q4_K moe T=150 15be383d7edd76e6
+GOLD q4_K embed 8e2e6a678cdd3025
+GOLD q5_K gemm M=1 640410d16fefc747
+GOLD q5_K gemm M=3 2b3a036cea59b9fe
+GOLD q5_K gemm M=60 4ddfd22323e0535b
+GOLD q5_K logits M=3 2c5189c23f5058cd
+GOLD q5_K moe T=4 dbaceb69d318ef43
+GOLD q5_K moe T=150 b35062e2b26d463f
+GOLD q5_K embed 0f1c9af06c1f1cf4
+GOLD q6_K gemm M=1 c517adf359a33e9b
+GOLD q6_K gemm M=3 692c55e5fdc2d9b9
+GOLD q6_K gemm M=60 b6906ff233e994ca
+GOLD q6_K logits M=3 0c50b2d340d4baeb
+GOLD q6_K moe T=4 a052affcfb1a1e1e
+GOLD q6_K moe T=150 8178dae17d0f650e
+GOLD q6_K embed 861ef060656f3bce
+GOLD iq2_xxs gemm M=1 56bf57481bef2331
+GOLD iq2_xxs gemm M=3 2f4e00e83e42ee28
+GOLD iq2_xxs gemm M=60 92a538e0e4c11a28
+GOLD iq2_xxs logits M=3 f5994e02e1d644cc
+GOLD iq2_xxs moe T=4 c78e935b3a5efe8c
+GOLD iq2_xxs moe T=150 d7cc5be6b064cf3b
+GOLD iq2_xxs embed 8af7fecc511bf3cc
+GOLD iq2_xs gemm M=1 05a93ec764fcab43
+GOLD iq2_xs gemm M=3 e875885cad868acf
+GOLD iq2_xs gemm M=60 fefcda5e955d19c3
+GOLD iq2_xs logits M=3 a27f7dc51b78f623
+GOLD iq2_xs moe T=4 011d5f1513234f82
+GOLD iq2_xs moe T=150 3df97a465603d0bd
+GOLD iq2_xs embed 05b1968d1336bdd1
+GOLD iq3_xxs gemm M=1 34ad6e629cf1d5cb
+GOLD iq3_xxs gemm M=3 9d604ada40439e9f
+GOLD iq3_xxs gemm M=60 c3d8f0d2b138c96b
+GOLD iq3_xxs logits M=3 0c9c9093045cca31
+GOLD iq3_xxs moe T=4 b6902be4fbeefef5
+GOLD iq3_xxs moe T=150 a0ebae4effd5c070
+GOLD iq3_xxs embed ed223428c5f55359
+GOLD iq1_s gemm M=1 7cc6b67d9acb8a75
+GOLD iq1_s gemm M=3 e3f67f5f04d22d4f
+GOLD iq1_s gemm M=60 168bea6ed6d415f1
+GOLD iq1_s logits M=3 941d080bf2362f7f
+GOLD iq1_s moe T=4 c4465da65748c8e7
+GOLD iq1_s moe T=150 d3abac1c933b36da
+GOLD iq1_s embed 0a44cb9bbfb1ae08
+GOLD iq4_nl gemm M=1 ca0f101e7770df25
+GOLD iq4_nl gemm M=3 80f2da3a373f3d8d
+GOLD iq4_nl gemm M=60 718023d95e7300a1
+GOLD iq4_nl logits M=3 172b611e0ff62bfd
+GOLD iq4_nl moe T=4 820c96da979095d3
+GOLD iq4_nl moe T=150 390c4866ab13e17a
+GOLD iq4_nl embed 0a1e722071893ab7
+GOLD iq3_s gemm M=1 a0a8431e691c9112
+GOLD iq3_s gemm M=3 b8d760997b4113f0
+GOLD iq3_s gemm M=60 1fcf3fc112f11770
+GOLD iq3_s logits M=3 89f29d7bfbe41f61
+GOLD iq3_s moe T=4 0e6e38c579c6686b
+GOLD iq3_s moe T=150 d3716cb9fe59e60b
+GOLD iq3_s embed bdb562a845d73a03
+GOLD iq2_s gemm M=1 73552aed6c6af128
+GOLD iq2_s gemm M=3 35ec5a2cb94f9c53
+GOLD iq2_s gemm M=60 82db381ea9cce370
+GOLD iq2_s logits M=3 8f75278985fa1ca7
+GOLD iq2_s moe T=4 f340b62ac3893075
+GOLD iq2_s moe T=150 d5f250e6d6a8b4e4
+GOLD iq2_s embed b690f08e0bc85c14
+GOLD iq4_xs gemm M=1 cf6af514e90d656c
+GOLD iq4_xs gemm M=3 d078caba86cbb807
+GOLD iq4_xs gemm M=60 3e234cc7bd14285f
+GOLD iq4_xs logits M=3 b9331f9b25e57f4f
+GOLD iq4_xs moe T=4 d0151f872969d378
+GOLD iq4_xs moe T=150 03ebe4c0687b010a
+GOLD iq4_xs embed 14f856e011dbe679
+GOLD iq1_m gemm M=1 18c94c330dcc46e5
+GOLD iq1_m gemm M=3 4aefe9ec6148f5ee
+GOLD iq1_m gemm M=60 0770af5ae521ace1
+GOLD iq1_m logits M=3 c9b1b4f0c9cbea6d
+GOLD iq1_m moe T=4 7fcce52c4b4d1403
+GOLD iq1_m moe T=150 3182d86deca4673b
+GOLD iq1_m embed 185ba67fd8c0e1dc
+GOLD q2_0 gemm M=1 8d81e6ce2e789e10
+GOLD q2_0 gemm M=3 cf4bfeef432f1fc0
+GOLD q2_0 gemm M=60 c82b800061b383d0
+GOLD q2_0 logits M=3 0cfb8144e240f8e2
+GOLD q2_0 moe T=4 de254ae0163a05f9
+GOLD q2_0 moe T=150 ae714972052888c2
+GOLD q2_0 embed 930cb9b6ecb02e83
+GOLD q1_0 gemm M=1 67401f06c0a2ddae
+GOLD q1_0 gemm M=3 0070f716163e5356
+GOLD q1_0 gemm M=60 262c7c5237aef534
+GOLD q1_0 logits M=3 f4ce44af2a7afd55
+GOLD q1_0 moe T=4 dcd907107c654626
+GOLD q1_0 moe T=150 9a6545a3f81bef6a
+GOLD q1_0 embed a0f38c7931c6a2a5
+PASS: 21 types, 147 cases, 0 failures; worst error 0.639 of the bound
