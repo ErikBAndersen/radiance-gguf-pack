@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Erik Andersen
 """gguf-exact-convert.py -- convert a llama.cpp GGUF into a Radiance container that the pack's
-gguf_exact plugin serves from the file's own blocks, with STOCK rad-convert (Radiance 2.13.0).
+gguf_exact plugins serve from the file's own blocks, with STOCK rad-convert (Radiance 2.13.0).
 
 It reads the GGUF header (and one small tensor, rope_freqs.weight) and runs
 
@@ -26,6 +26,16 @@ adding what stock rad-convert does not take from the file itself:
     checks them against the f32 rad-convert read. Any other type is refused by tensor name (q1_0,
     q2_0, tq1_0, tq2_0, mxfp4: stock rad-convert cannot read them; f16, which no rule here keeps).
     --importer always uses the rule for every file, never refuses the file instead.
+  * A split GGUF: name its first part; the others are read beside it.
+  * Qwen4 (qwen4exp, Qwen4-35B-A3B and its fine-tunes): the MTP block's count, which stock takes
+    only from config.json (--no-mtp leaves the block out); --max-ctx 262144 unless you give one
+    (the file's 1M context sizes a plane no card holds); and the bf16 casts of the few matrices the
+    engine reads as bf16 rows only: the connections' down, up and inject matrices, the MTP entry's
+    halves, the delta net's a|b projection, the n-gram convolution and the indexer's q|k. A Q8_0
+    value that needs more than bf16's 8 mantissa bits is rounded there; every other matrix keeps
+    the file's blocks. Where the n-gram table is a file of its own (engram-*.gguf_file) and stands
+    for the split's last part, --table FILE: a copy with the part's numbers in its header is written
+    beside OUT for the conversion (as large as the table) and removed after it.
   * A SentencePiece vocabulary without merges (Mistral v0.3, Gemma): stock Radiance tokenises it
     as BPE over single characters, so text prompts would not match llama.cpp. Give the model's
     tokenizer.json (--tokenizer) or say --allow-spm-as-bpe (for token-id clients only).
@@ -35,9 +45,12 @@ directory mounted ahead of the image's) or from PATH (--local, RADIANCE_HOME set
 Python 3.8+, standard library only (the stock image has no python, so this runs on the host).
 """
 import argparse
+import fnmatch
 import math
 import os
+import re
 import shlex
+import shutil
 import struct
 import subprocess
 import sys
@@ -58,7 +71,15 @@ IMPORTED = {"q8_0", "q4_K", "q6_K", "q5_1", "iq2_xxs"}
 GGX = IMPORTED | {"q4_0", "q4_1", "q5_0", "q2_K", "q3_K", "q5_K", "iq4_nl", "iq4_xs", "iq2_xs",
                   "iq2_s", "iq3_xxs", "iq3_s", "iq1_s", "iq1_m"}
 KEPT = {"f32", "bf16"}
-ARCHES = {"llama", "qwen3"}
+ARCHES = {"llama", "qwen3", "qwen4exp"}
+# qwen4exp: the declared weights the engine reads as bf16 rows, by gguf_exact_qwen4's names, and the
+# GGUF tensors they come from (an f16 tensor among them is fine: it is cast).
+QWEN4_CAST = ("*_hc_down_inject.weight", "*_hc_down.weight", "*_hc_up.weight", "*_hc_inject.weight",
+              "mtp.fc_*.weight", "blk.*.ssm_ab.weight", "blk.*.ple_conv.weight", "blk.*.qsa_qk.weight")
+QWEN4_CAST_SRC = ("*.hc_*.weight", "output_hc_*.weight", "*.nextn.*", "*.ssm_alpha.weight", "*.ssm_beta.weight",
+                  "*.ssm_beta_alpha.weight", "*.ple_conv1d.weight", "*.indexer.*")
+QWEN4_CTX = "262144"
+TABLE = "per_layer_token_embd.weight"
 SAMPLING = {   # GGUF general.sampling.* -> the engine's generation.* (core/gen_config.cpp)
     "general.sampling.temp": "generation.temperature",
     "general.sampling.top_k": "generation.top_k",
@@ -135,6 +156,67 @@ def read_gguf(path, want_tensor=None):
         return kv, tensors, data, want
 
 
+def split_parts(path, kv):
+    """The paths of a split GGUF's parts, first to last, by llama.cpp's naming; [path] for one file."""
+    n = int(kv.get("split.count", 1) or 1)
+    if n <= 1:
+        return [path]
+    m = re.match(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", os.path.basename(path))
+    if not m or int(m.group(3)) != n:
+        raise GgufError("%s: a split GGUF of %d parts whose name is not NAME-00001-of-%05d.gguf" % (path, n, n))
+    if int(m.group(2)) != 1:
+        raise GgufError("%s: part %d of a split GGUF; name the first part" % (path, int(m.group(2))))
+    d = os.path.dirname(path)
+    return [os.path.join(d, "%s-%05d-of-%05d.gguf" % (m.group(1), i + 1, n)) for i in range(n)]
+
+
+def table_part_patches(path, no, count, n_tensors):
+    """[(offset, bytes)] that make the single-tensor GGUF at `path` part `no` (from 0) of `count` in a
+    split of `n_tensors` tensors. The file must have the three split keys already (llama.cpp writes
+    them in every part, and the published table files keep them)."""
+    want = {"split.no": no, "split.count": count, "split.tensors.count": n_tensors}
+    size = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+    fmt = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 10: "<Q", 11: "<q"}
+    out = []
+    with open(path, "rb") as f:
+        def rd(n):
+            b = f.read(n)
+            if len(b) != n:
+                raise GgufError("%s: truncated header" % path)
+            return b
+
+        def skip(t):
+            if t in size:
+                rd(size[t])
+            elif t == 8:
+                f.seek(struct.unpack("<Q", rd(8))[0], 1)
+            elif t == 9:
+                et, m = struct.unpack("<IQ", rd(12))
+                if et in size:
+                    f.seek(size[et] * m, 1)
+                else:
+                    for _ in range(m):
+                        skip(et)
+            else:
+                raise GgufError("%s: unknown GGUF value type %d" % (path, t))
+
+        if rd(4) != b"GGUF":
+            raise GgufError("%s: not a GGUF file" % path)
+        _, _, n_kv = struct.unpack("<IQQ", rd(20))
+        for _ in range(n_kv):
+            k = rd(struct.unpack("<Q", rd(8))[0]).decode("utf-8", "replace")
+            t = struct.unpack("<I", rd(4))[0]
+            if k in want:
+                if t not in fmt:
+                    raise GgufError("%s: %s is not an integer" % (path, k))
+                out.append((f.tell(), struct.pack(fmt[t], want.pop(k))))
+            skip(t)
+    if want:
+        raise GgufError("%s: no key %s, so it cannot stand for a part of the split; join the files with "
+                        "llama.cpp's gguf-split --merge" % (path, ", ".join(sorted(want))))
+    return out
+
+
 def f32(x):
     return struct.unpack("<f", struct.pack("<f", x))[0]
 
@@ -192,15 +274,58 @@ def g17(x):
     return "%.17g" % x
 
 
-def plan(path, tokenizer=None, allow_spm_as_bpe=False, log=print, importer="auto", info=None):
+def plan(path, tokenizer=None, allow_spm_as_bpe=False, log=print, importer="auto", info=None,
+         table=None, mtp=True):
     """The --set pairs for one GGUF, or GgufError naming what is refused. `importer` is auto (use
     the pack's `ggx` rule when a tensor needs it), always or never; `info`, a dict when given,
-    gets "ggx": the block types that need the rule, sorted (empty when the rule is not used)."""
+    gets "ggx": the block types that need the rule, sorted (empty when the rule is not used),
+    "parts": the file's parts, "table": the part `table` stands for (None without one), "casts": the
+    bf16 casts ahead of the rule, "max_ctx": the context to declare at unless the caller gives one."""
     kv, tensors, _, freqs = read_gguf(path, want_tensor="rope_freqs.weight")
     arch = kv.get("general.architecture")
     if arch not in ARCHES:
         raise GgufError("%s: architecture %r; gguf_exact serves %s" % (path, arch, sorted(ARCHES)))
     sets = [("quantization_config.quant_method", "gguf_exact")]
+
+    # The other parts of a split, and the n-gram table that may stand for the last one.
+    q4 = arch == "qwen4exp"
+    parts = split_parts(path, kv)
+    if len(parts) > 1 and int(kv.get("split.no", 0)) != 0:
+        raise GgufError("%s: part %d of a split GGUF; name the first part" % (path, int(kv["split.no"]) + 1))
+    tensors = list(tensors)
+    if table and not q4:
+        raise GgufError("--table is the n-gram table of a qwen4exp GGUF; this file is %s" % arch)
+    for i, p in enumerate(parts[1:], 1):
+        if table and i == len(parts) - 1:
+            if os.path.exists(p):
+                raise GgufError("%s is there, so --table has no place" % p)
+            tt = read_gguf(table)[1]
+            if [t[0] for t in tt] != [TABLE]:
+                raise GgufError("%s: holds %s, not only %s" % (table, [t[0] for t in tt][:4], TABLE))
+            tensors += tt
+            continue
+        if not os.path.exists(p):
+            raise GgufError("%s: part %d of %d is missing (%s)%s" % (
+                path, i + 1, len(parts), p, "; if the n-gram table is a file of its own, give it with --table"
+                if q4 and i == len(parts) - 1 else ""))
+        tensors += read_gguf(p)[1]
+    n_split = int(kv.get("split.tensors.count", len(tensors)))
+    if len(parts) > 1 and len(tensors) != n_split:
+        raise GgufError("%s: the parts hold %d tensors and the split says %d" % (path, len(tensors), n_split))
+    if q4 and TABLE not in {t[0] for t in tensors}:
+        raise GgufError("%s: no %s (the n-gram table) in the file%s" % (
+            path, TABLE, "; --table stands for a split's missing last part only, so join the table and the "
+            "model with llama.cpp's gguf-split --merge" if len(parts) == 1 else ""))
+    if table and len(parts) == 1:
+        raise GgufError("%s is one file with its own table; --table has no place" % path)
+    casts, max_ctx = [], None
+    if q4:
+        casts = ["%s=cast:dtype=bf16" % p for p in QWEN4_CAST]
+        max_ctx = QWEN4_CTX
+        n_mtp = int(kv.get("qwen4exp.nextn_predict_layers", 0))
+        if n_mtp and mtp:
+            sets.append(("mtp_num_hidden_layers", str(n_mtp)))
+            log("MTP: the file's %d draft block(s) are converted (--no-mtp leaves them out)" % n_mtp)
 
     # Block types.
     bad, counts, need = [], {}, set()
@@ -210,6 +335,8 @@ def plan(path, tokenizer=None, allow_spm_as_bpe=False, log=print, importer="auto
         if name == "rope_freqs.weight":
             continue
         if tn in IMPORTED or tn in KEPT:
+            continue
+        if q4 and tn == "f16" and any(fnmatch.fnmatchcase(name, p) for p in QWEN4_CAST_SRC):
             continue
         if tn in GGX and importer != "never":
             need.add(tn)
@@ -227,15 +354,16 @@ def plan(path, tokenizer=None, allow_spm_as_bpe=False, log=print, importer="auto
             "%d tensor(s) of types neither stock rad-convert 2.13.0 imports (%s) nor the pack's "
             "importer writes (%s): %s" % (len(bad), ", ".join(sorted(IMPORTED)),
                                           ", ".join(sorted(GGX - IMPORTED)), some))
-    if importer == "always":
+    if importer == "always" or (q4 and importer == "auto"):   # qwen4exp: one path for every type
         need |= {t for t in counts if t in GGX}
     if need:
         log("importer: the rule *=ggx:src=FILE writes the file's own blocks as their planes (%s "
             "%s); quantizers/ggx_import.so of the pack must be on RADIANCE_HOME"
             % (", ".join(sorted(need)),
-               "need it" if importer == "auto" else "and every other block type, --importer always"))
+               "need it" if importer == "auto" and not q4 else "and every other block type"))
     if info is not None:
-        info["ggx"] = sorted(need)
+        info.update(ggx=sorted(need), parts=parts, table=parts[-1] if table else None, casts=casts,
+                    max_ctx=max_ctx, n_split=n_split)
 
     # Llama 3 rotary scaling.
     if freqs is not None:
@@ -294,7 +422,10 @@ def plan(path, tokenizer=None, allow_spm_as_bpe=False, log=print, importer="auto
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("gguf", help="the .gguf file (one file; split GGUFs are not read)")
+    ap.add_argument("gguf", help="the .gguf file (of a split GGUF, its first part)")
+    ap.add_argument("--table", metavar="FILE", help="qwen4exp: the n-gram table's own GGUF, where it stands for "
+                    "the split's last part")
+    ap.add_argument("--no-mtp", action="store_true", help="qwen4exp: leave the MTP draft block out")
     ap.add_argument("-o", "--out", required=True, help="the container to write (.rad)")
     ap.add_argument("--tokenizer", help="the model's tokenizer.json (SentencePiece vocabularies)")
     ap.add_argument("--allow-spm-as-bpe", action="store_true",
@@ -324,7 +455,9 @@ def main(argv=None):
 
     info = {}
     try:
-        sets = plan(a.gguf, a.tokenizer, a.allow_spm_as_bpe, log, a.importer, info)
+        sets = plan(a.gguf, a.tokenizer, a.allow_spm_as_bpe, log, a.importer, info, a.table, not a.no_mtp)
+        patches = table_part_patches(a.table, len(info["parts"]) - 1, len(info["parts"]),
+                                     info["n_split"]) if info["table"] else []
     except (GgufError, OSError, KeyError, ValueError) as e:
         log("refused: %s" % e)
         return 2
@@ -332,25 +465,66 @@ def main(argv=None):
     gg = os.path.abspath(a.gguf)
     # The rule's src is the file as rad-convert sees it. A rule's options are split at commas
     # (core/format/recipe.cpp), so a path with one cannot be named.
+    out = os.path.abspath(a.out)
+    parts = [os.path.abspath(p) for p in info["parts"]]
+    work = None
+    if info["table"]:   # the table's copy as the last part, in a directory beside OUT
+        work = out + ".parts"
+        parts[-1] = os.path.join(work, os.path.basename(parts[-1]))
+        if a.local:     # rad-convert looks for the parts beside the first
+            gg = os.path.join(work, os.path.basename(gg))
     seen_as = gg if a.local else "/in/" + os.path.basename(gg)
     if info["ggx"] and "," in seen_as:
         log("refused: the importer rule cannot name a path with a comma (%s); rename the file"
             % seen_as)
         return 2
-    out = os.path.abspath(a.out)
     tok = os.path.abspath(a.tokenizer) if a.tokenizer else None
     tail = []
     for k, v in sets:
         tail += ["--set", "%s=%s" % (k, v)]
+    for c in info["casts"]:
+        tail += ["--quant", c]
     if info["ggx"]:
         tail += ["--quant", "*=ggx:src=" + seen_as]
+    if info["max_ctx"] and "--max-ctx" not in extra:
+        tail += ["--max-ctx", info["max_ctx"]]
     tail += extra
+
+    def make_parts():
+        if not work:
+            return
+        need_b, free_b = os.path.getsize(a.table), shutil.disk_usage(os.path.dirname(out)).free
+        if free_b < need_b:
+            raise GgufError("the table's copy needs %d bytes beside %s and %d are free" % (need_b, out, free_b))
+        os.makedirs(work)
+        for p in (info["parts"][:-1] if a.local else []):
+            os.symlink(os.path.abspath(p), os.path.join(work, os.path.basename(p)))
+        log("copying the table as %s" % parts[-1])
+        shutil.copyfile(a.table, parts[-1])
+        with open(parts[-1], "r+b") as f:
+            for at, b in patches:
+                f.seek(at)
+                f.write(b)
+
+    def drop_parts():
+        if work and os.path.isdir(work):
+            for n in os.listdir(work):
+                os.unlink(os.path.join(work, n))
+            os.rmdir(work)
+
     if a.local:
         cmd = ["rad-convert", gg] + (["--tokenizer", tok] if tok else []) + tail + ["-o", out]
         if a.dry_run:
             print(" ".join(shlex.quote(c) for c in cmd))
             return 0
-        return subprocess.call(cmd)
+        try:
+            make_parts()
+            return subprocess.call(cmd)
+        except (GgufError, OSError) as e:
+            log("refused: %s" % e)
+            return 2
+        finally:
+            drop_parts()
 
     plugins = a.plugins
     if not plugins:
@@ -370,8 +544,9 @@ def main(argv=None):
            "--name", name, "--network", "none", "--user", "%d:%d" % (os.getuid(), os.getgid()),
            "-v", "%s:/plugins:ro" % plugins,
            "-e", "RADIANCE_HOME=/plugins:/opt/radiance/share/radiance",
-           "-v", "%s:/in/%s:ro" % (gg, os.path.basename(gg)),
            "-v", "%s:/out" % os.path.dirname(out)]
+    for p in parts:
+        cmd += ["-v", "%s:/in/%s:ro" % (p, os.path.basename(p))]
     if tok:
         cmd += ["-v", "%s:/in/tokenizer.json:ro" % tok]
     cmd += shlex.split(a.docker_opts)
@@ -382,8 +557,13 @@ def main(argv=None):
         print(" ".join(shlex.quote(c) for c in cmd))
         return 0
     try:
+        make_parts()
         rc = subprocess.call(cmd)
+    except (GgufError, OSError) as e:
+        log("refused: %s" % e)
+        rc = 2
     finally:
+        drop_parts()
         subprocess.call(["docker", "rm", "-f", name], stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL)
     return rc
