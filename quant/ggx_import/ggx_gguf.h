@@ -3,9 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  * Copyright 2026 Erik Andersen
  *
- * The file is mapped read-only and its header walked once: the key/value section is skipped
- * except for general.alignment and split.count, and each tensor's name, dimensions, type and
- * data offset are kept. Nothing is decoded here; a tensor's bytes are the file's own.
+ * The file is mapped read-only and its header walked once: of the key/value section the integer
+ * scalars and general.architecture are kept, and each tensor's name, dimensions, type and data
+ * offset. Nothing is decoded here; a tensor's bytes are the file's own.
+ *
+ * A split is opened by its first part, `<base>-00001-of-0000N.gguf`; the other parts are taken from
+ * beside it by llama.cpp's naming (as stock rad-convert does) and their tensors join the first's.
  * GGUF versions 2 and 3, little-endian. Header-only, standard library and POSIX only, so the
  * plugin and the pack's tests share it.
  */
@@ -13,8 +16,10 @@
 
 #include <cerrno>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -32,6 +37,13 @@ struct GgufTensor {
     uint64_t              offset = 0;
     const uint8_t*        data = nullptr;
     uint64_t              room = 0;  /* bytes from `data` to the end of the file */
+
+    /* Rows of dims[0] values, over every further dimension. */
+    int64_t rows() const {
+        int64_t n = dims.empty() ? 0 : 1;
+        for (size_t i = 1; i < dims.size(); ++i) n *= (int64_t)dims[i];
+        return n;
+    }
 };
 
 class GgufFile {
@@ -43,8 +55,52 @@ public:
         if (map_ && map_ != MAP_FAILED) munmap((void*)map_, size_);
     }
 
-    /* False with `why` set when the file is not a GGUF this reader walks. */
+    /* False with `why` set when the file is not a GGUF this reader walks, or one part of a split
+     * that is not the first or whose other parts are not beside it. */
     bool open(const std::string& path, std::string* why) {
+        if (!open_one(path, why)) return false;
+        const uint64_t n = split_count();
+        if (n <= 1) return true;
+        char lead[40], tail[40];
+        std::snprintf(lead, sizeof lead, "-00001-of-%05llu.gguf", (unsigned long long)n);
+        const size_t ll = std::strlen(lead);
+        uint64_t no = 0;
+        get("split.no", &no);
+        if (n > 1000 || no != 0 || path.size() < ll || path.compare(path.size() - ll, ll, lead) != 0)
+            return fail(why, "one part of a GGUF split into " + std::to_string(n) + " files; name the first, "
+                             "...-00001-of-....gguf, with the others beside it");
+        const std::string base = path.substr(0, path.size() - ll);
+        for (uint64_t i = 1; i < n; ++i) {
+            std::snprintf(tail, sizeof tail, "-%05llu-of-%05llu.gguf", (unsigned long long)(i + 1),
+                          (unsigned long long)n);
+            std::unique_ptr<GgufFile> part(new GgufFile);
+            if (!part->open_one(base + tail, why)) return false;
+            uint64_t pn = 0;
+            if (!part->get("split.no", &pn) || pn != i || part->split_count() != n)
+                return fail(why, base + tail + " does not say it is part " + std::to_string(i + 1) + " of " +
+                                 std::to_string(n));
+            for (const GgufTensor& t : part->tensors_) {
+                if (index_.count(t.name))
+                    return fail(why, "tensor '" + t.name + "' is in two parts of the split");
+                index_[t.name] = tensors_.size();
+                tensors_.push_back(t);
+            }
+            parts_.push_back(std::move(part));
+        }
+        return true;
+    }
+
+    /* An integer scalar of the (first part's) key/value section; false when it states none. */
+    bool get(const std::string& key, uint64_t* v) const {
+        const auto it = ints_.find(key);
+        if (it == ints_.end()) return false;
+        *v = it->second;
+        return true;
+    }
+    const std::string& architecture() const { return arch_; }
+
+    /* One file, as it is. */
+    bool open_one(const std::string& path, std::string* why) {
         path_ = path;
         const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
         if (fd < 0) return fail(why, std::string("cannot open: ") + std::strerror(errno));
@@ -75,11 +131,15 @@ public:
             if (!str(&key) || !u32(&t)) return fail(why, "truncated key/value section");
             uint64_t num = 0;
             bool is_num = false;
+            if (key == "general.architecture" && t == 8) {
+                if (!str(&arch_)) return fail(why, "truncated key/value section");
+                continue;
+            }
             if (!value(t, &num, &is_num, 0))
                 return fail(why, "key '" + key + "': a value this reader cannot walk");
-            if (is_num && key == "general.alignment") align_ = num;
-            if (is_num && key == "split.count") split_count_ = num;
+            if (is_num) ints_[key] = num;
         }
+        get("general.alignment", &align_);
         if (align_ == 0 || (align_ & (align_ - 1)) || align_ > (1u << 20))
             return fail(why, "general.alignment " + std::to_string(align_) + " is not a small power of two");
         tensors_.resize((size_t)n_t);
@@ -106,7 +166,11 @@ public:
 
     const std::string& path() const { return path_; }
     /* split.count as the file states it; 0 or 1 for a single file. */
-    uint64_t split_count() const { return split_count_; }
+    uint64_t split_count() const {
+        uint64_t n = 0;
+        get("split.count", &n);
+        return n;
+    }
     const std::vector<GgufTensor>& tensors() const { return tensors_; }
     const GgufTensor* find(const std::string& name) const {
         const auto it = index_.find(name);
@@ -172,9 +236,12 @@ private:
     std::string             path_;
     const uint8_t*          map_ = nullptr;
     size_t                  size_ = 0, pos_ = 0;
-    uint64_t                align_ = 32, split_count_ = 0, data_start_ = 0;
+    uint64_t                align_ = 32, data_start_ = 0;
     std::vector<GgufTensor> tensors_;
     std::map<std::string, size_t> index_;
+    std::map<std::string, uint64_t> ints_;
+    std::string             arch_;
+    std::vector<std::unique_ptr<GgufFile>> parts_;   /* a split's other files, which hold the maps */
 };
 
 }  /* namespace ggx */

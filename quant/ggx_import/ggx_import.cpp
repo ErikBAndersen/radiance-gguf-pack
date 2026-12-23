@@ -39,9 +39,8 @@
  *     (libquant/lq_ggml_dequant.cpp), so the converter fails reading the weight before any
  *     quantiser is called (core/format/quantise.cpp). Said once on stderr.
  *
- * Refused, by name: a missing or unreadable `src`, a file that is one part of a split (give a
- * single file; llama.cpp's gguf-split --merge joins the parts), and a tensor whose shape is not
- * the weight's.
+ * Refused, by name: a missing or unreadable `src`, a split named by another part than its first or
+ * with a part missing beside it, and a tensor whose shape is not the weight's.
  *
  * The types written: q4_0 q4_1 q5_0 q5_1 q8_0 q2_K q3_K q4_K q5_K q6_K iq4_nl iq4_xs iq2_xxs
  * iq2_xs iq2_s iq3_xxs iq3_s iq1_s iq1_m.
@@ -90,12 +89,6 @@ const Source* source_of(const char* path) {
         if (s.first == path) return s.second.get();
     std::unique_ptr<Source> s(new Source);
     s->ok = s->file.open(path, &s->why);
-    if (s->ok && s->file.split_count() > 1) {
-        s->ok = false;
-        s->why = std::string(path) + ": one part of a GGUF split into " +
-                 std::to_string(s->file.split_count()) + " files; ggx reads a single file (llama.cpp's "
-                 "gguf-split --merge joins the parts)";
-    }
     g_sources.emplace_back(path, std::move(s));
     return g_sources.back().second.get();
 }
@@ -124,7 +117,7 @@ bool stock_decodes(uint32_t t) {
 /* ---------------------------------------------------------------- a weight's tensors */
 
 struct Pieces {
-    std::vector<const ggx::GgufTensor*> t;   /* in row order */
+    ggx::Made        m;                       /* the tensor rows, in the weight's row order */
     const PlaneKind* kind = nullptr;
     int64_t          row_bytes = 0;           /* one row's blocks */
 };
@@ -140,11 +133,11 @@ int pieces_of(const RadParam* o, int n_o, const RadQuantWeight* w, Pieces* p) {
     if (!s->ok) return refuse(w, RAD_E_IO, s->why);
     if (w->rank < 2 || w->rows <= 0 || w->cols <= 0) return RAD_E_UNSUPPORTED;
 
-    p->t = ggx::resolve(s->file, w->name);
-    if (p->t.empty()) return RAD_E_UNSUPPORTED;
-    const uint32_t type = p->t.front()->type;
-    for (const ggx::GgufTensor* t : p->t)
-        if (t->type != type || t->dims.size() != 2) return RAD_E_UNSUPPORTED;
+    p->m = ggx::resolve(s->file, w->name);
+    if (p->m.rows.empty()) return RAD_E_UNSUPPORTED;
+    const uint32_t type = p->m.rows.front().t->type;
+    for (const ggx::Rows& x : p->m.rows)
+        if (x.t->type != type || x.t->dims.size() < 2) return RAD_E_UNSUPPORTED;
     p->kind = lq::ggml::plane_kind(type);
     if (!p->kind) return RAD_E_UNSUPPORTED;   /* f32, f16, bf16: read as they are */
     if (!stock_decodes(type) || !lq::ggml::dequant_of(type)) {
@@ -159,25 +152,29 @@ int pieces_of(const RadParam* o, int n_o, const RadQuantWeight* w, Pieces* p) {
     }
 
     int64_t rows = 0;
-    for (const ggx::GgufTensor* t : p->t) {
+    for (const ggx::Rows& x : p->m.rows) {
+        const ggx::GgufTensor* t = x.t;
         if ((int64_t)t->dims[0] != w->cols)
             return refuse(w, RAD_E_SHAPE, "the weight has rows of " + std::to_string(w->cols) +
                                           " values and GGUF tensor '" + t->name + "' rows of " +
                                           std::to_string(t->dims[0]));
-        rows += (int64_t)t->dims[1];
+        rows += x.count;
     }
     if (rows != w->rows)
         return refuse(w, RAD_E_SHAPE, "the weight has " + std::to_string(w->rows) +
                                       " rows and its GGUF tensors hold " + std::to_string(rows) +
-                                      " (first: '" + p->t.front()->name + "')");
+                                      " (first: '" + p->m.rows.front().t->name + "')");
     if (w->cols % p->kind->block)
         return refuse(w, RAD_E_SHAPE, std::string("GGUF ") + p->kind->name + " blocks cover " +
                                       std::to_string(p->kind->block) + " values, which do not "
                                       "divide the row length " + std::to_string(w->cols));
     p->row_bytes = (w->cols / p->kind->block) * (int64_t)p->kind->block_bytes;
-    for (const ggx::GgufTensor* t : p->t)
-        if ((uint64_t)t->dims[1] * (uint64_t)p->row_bytes > t->room)
-            return refuse(w, RAD_E_FORMAT, "GGUF tensor '" + t->name + "' runs past the end of the file");
+    for (const ggx::Rows& x : p->m.rows)
+        if ((uint64_t)x.t->rows() * (uint64_t)p->row_bytes > x.t->room)
+            return refuse(w, RAD_E_FORMAT, "GGUF tensor '" + x.t->name + "' runs past the end of the file");
+    if (!p->m.from.empty() && ((int64_t)p->m.from.size() * p->m.unit != w->cols ||
+                               (p->m.move && p->m.unit % p->kind->block)))
+        return refuse(w, RAD_E_SHAPE, "its value heads are not whole blocks of a row");
     return RAD_OK;
 }
 
@@ -230,9 +227,13 @@ int ggx_quantize(const RadParam* o, int n_o, const RadQuantWeight* w, float* src
     }
     lq::ggml::write_shared(p.kind->type, e, planes);
 
-    /* The first row of each tensor in the joined weight. */
-    std::vector<int64_t> first(p.t.size() + 1, 0);
-    for (size_t k = 0; k < p.t.size(); ++k) first[k + 1] = first[k] + (int64_t)p.t[k]->dims[1];
+    /* The first row of each run of tensor rows in the weight. */
+    const std::vector<ggx::Rows>& from = p.m.rows;
+    std::vector<int64_t> first(from.size() + 1, 0);
+    for (size_t k = 0; k < from.size(); ++k) first[k + 1] = first[k] + from[k].count;
+    /* Columns in another order than the file's (ggx_names.h, Made). */
+    const bool heads = !p.m.from.empty(), move = heads && p.m.move;
+    const int64_t unit = p.m.unit, unit_bytes = move ? unit / p.kind->block * (int64_t)p.kind->block_bytes : 0;
 
     const lq::ggml::DequantFn dq = lq::ggml::dequant_of((uint32_t)p.kind->type);
     int64_t bad_row = -1, bad_col = -1, n_inexact = 0;
@@ -241,7 +242,8 @@ int ggx_quantize(const RadParam* o, int n_o, const RadQuantWeight* w, float* src
 #pragma omp parallel
 #endif
     {
-        std::vector<float> ours((size_t)C);
+        std::vector<float> ours((size_t)C), tmp(heads && !move ? (size_t)C : 0);
+        std::vector<uint8_t> moved(move ? (size_t)p.row_bytes : 0);
 #ifdef _OPENMP
 #pragma omp for schedule(static)
 #endif
@@ -249,9 +251,21 @@ int ggx_quantize(const RadParam* o, int n_o, const RadQuantWeight* w, float* src
             const int64_t lr = row0 + r;
             size_t k = 0;
             while (lr >= first[k + 1]) ++k;
-            const uint8_t* blocks = p.t[k]->data + (lr - first[k]) * p.row_bytes;
+            const uint8_t* blocks = from[k].t->data + (from[k].first + lr - first[k]) * p.row_bytes;
+            if (move) {
+                for (size_t j = 0; j < p.m.from.size(); ++j)
+                    std::memcpy(moved.data() + (int64_t)j * unit_bytes, blocks + p.m.from[j] * unit_bytes,
+                                (size_t)unit_bytes);
+                blocks = moved.data();
+            }
 
             dq(blocks, ours.data(), C);
+            if (heads && !move) {             /* compared in the converter's order */
+                for (size_t j = 0; j < p.m.from.size(); ++j)
+                    std::memcpy(tmp.data() + (int64_t)j * unit, ours.data() + p.m.from[j] * unit,
+                                (size_t)unit * sizeof(float));
+                ours.swap(tmp);
+            }
             const float* theirs = src + r * C;
             int64_t col = -1, inexact_here = 0;
             for (int64_t c = 0; c < C; ++c) {
@@ -290,7 +304,7 @@ int ggx_quantize(const RadParam* o, int n_o, const RadQuantWeight* w, float* src
                       "holds %.9g; the converter and ggx did not read the same tensor rows, so "
                       "nothing is written for this weight",
                       (long long)bad_row, (long long)bad_col, (double)bad_theirs, p.kind->name,
-                      p.t.front()->name.c_str(), (double)bad_ours);
+                      from.front().t->name.c_str(), (double)bad_ours);
         return refuse(w, RAD_E_FORMAT, buf);
     }
     if (n_inexact) {
@@ -309,8 +323,8 @@ int ggx_quantize(const RadParam* o, int n_o, const RadQuantWeight* w, float* src
 
 const RadQuantOption kOptions[] = {
     { "src", RAD_P_STR, nullptr,
-      "the GGUF file whose blocks are written: the file being converted (one file, not a part of "
-      "a split), by the path rad-convert sees it at" },
+      "the GGUF file whose blocks are written: the file being converted (a split's first part, the "
+      "others beside it), by the path rad-convert sees it at" },
 };
 
 const RadQuantizerInfo kQuant[] = {

@@ -15,6 +15,8 @@
  *       For a container stock rad-convert wrote through the plugin: every entry the `ggx`
  *       quantiser wrote, packed back from the container's planes, must be the block bytes of the
  *       GGUF tensors its name resolves to. Prints one line per block type and a total.
+ *   ggx_import_test --container-all FILE.rad FILE.gguf
+ *       The same over every entry in GGUF block planes, stock's own imports too.
  *
  *   ggx_import_test --same-planes A.rad B.rad
  *       Every weight of A is in B under the same name with the same encoding and the same plane
@@ -39,6 +41,8 @@
 
 #include <dlfcn.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -83,13 +87,15 @@ void put_str(std::vector<uint8_t>& o, const std::string& s) {
     put(o, s.data(), s.size());
 }
 
-bool write_gguf(const std::string& path, const std::vector<WTensor>& ts, int split_count) {
+using Keys = std::vector<std::pair<std::string, uint32_t>>;
+bool write_gguf(const std::string& path, const std::vector<WTensor>& ts, int split_count,
+                const char* arch = "llama", const Keys& more = {}) {
     std::vector<uint8_t> o;
     put(o, "GGUF", 4);
     put_u32(o, 3);
     put_u64(o, ts.size());
-    put_u64(o, split_count ? 4 : 3);
-    put_str(o, "general.architecture"); put_u32(o, 8); put_str(o, "llama");
+    put_u64(o, (split_count ? 4 : 3) + more.size());
+    put_str(o, "general.architecture"); put_u32(o, 8); put_str(o, arch);
     put_str(o, "general.alignment");    put_u32(o, 4); put_u32(o, 32);
     /* an array of strings and one of u16, which the reader must walk over */
     put_str(o, "tokenizer.ggml.tokens"); put_u32(o, 9); put_u32(o, 8); put_u64(o, 2);
@@ -98,6 +104,9 @@ bool write_gguf(const std::string& path, const std::vector<WTensor>& ts, int spl
         put_str(o, "split.count"); put_u32(o, 2);
         const uint16_t c = (uint16_t)split_count;
         put(o, &c, 2);
+    }
+    for (const auto& k : more) {
+        put_str(o, k.first); put_u32(o, 4); put_u32(o, k.second);
     }
     uint64_t off = 0;
     std::vector<uint64_t> offs;
@@ -265,6 +274,129 @@ const PlaneKind* kind_of_encoding(const RadEncoding& e) {
         if (rad_enc_equal(&x, &e)) return pk;
     }
     return nullptr;
+}
+
+/* ---------------------------------------------------------------- gguf_exact_qwen4's names */
+
+/* A two-part qwen4exp split: 2 trunk layers and the MTP head's. 2 key heads and 4 value heads of 128, so the
+ * release's (grouped) heads 0 1 2 3 are the file's (tiled) heads 0 2 1 3; written out here, not computed. */
+void qwen4_names(const RadQuantizerInfo* q, const std::string& base, std::mt19937& rng) {
+    const int64_t C = 512, DV = 128, HV = 4;
+    const int64_t kFile[4] = { 0, 2, 1, 3 };
+    const PlaneKind *q8 = kind_named("q8_0"), *q4k = kind_named("q4_K"), *q5k = kind_named("q5_K");
+    std::map<std::string, std::vector<uint8_t>> blocks;
+    std::vector<WTensor> part[2];
+    auto add = [&](int p, const char* name, const PlaneKind* pk, int64_t rows, int64_t n3) {
+        WTensor t;
+        t.name = name;
+        t.dims = { (uint64_t)C, (uint64_t)rows };
+        if (n3) t.dims.push_back((uint64_t)n3);
+        t.type = (uint32_t)pk->type;
+        t.data = random_blocks(pk, rows * (n3 ? n3 : 1), C, rng);
+        blocks[name] = t.data;
+        part[p].push_back(std::move(t));
+    };
+    add(0, "blk.0.attn_qkv_gate.weight", q8, 8 + 2 * C, 0);     /* q|k 8 rows, v, then the gate */
+    add(0, "blk.0.ssm_beta_alpha.weight", q8, 2 * HV, 0);
+    add(0, "blk.0.hc_attn_down_inject.weight", q8, 10, 0);      /* low rank 6, 4 streams */
+    add(0, "blk.0.ssm_out.weight", q4k, 5, 0);                  /* a block spans two heads */
+    add(0, "blk.1.ssm_out.weight", q8, 5, 0);                   /* whole blocks a head */
+    add(0, "blk.0.ffn_gate_exps.weight", q4k, 2, 3);
+    add(1, "blk.0.ffn_up_exps.weight", q4k, 2, 3);
+    add(1, "blk.0.ffn_down_exps.weight", q5k, 2, 3);
+    add(1, "blk.2.hc_attn_down_inject.weight", q5k, 10, 0);     /* the head's stays whole */
+    add(1, "blk.2.attn_q.weight", q5k, 3, 0);
+    add(1, "per_layer_token_embd.weight", q8, 6, 0);
+    add(1, "output.weight", q5k, 4, 0);
+    const Keys keys = { { "qwen4exp.block_count", 3 },          { "qwen4exp.nextn_predict_layers", 1 },
+                        { "qwen4exp.ssm.group_count", 2 },      { "qwen4exp.ssm.time_step_rank", 4 },
+                        { "qwen4exp.ssm.inner_size", (uint32_t)C }, { "qwen4exp.hyper_connection.low_rank", 6 } };
+    std::string path[2];
+    for (int p = 0; p < 2; ++p) {
+        path[p] = base + "/q-0000" + std::to_string(p + 1) + "-of-00002.gguf";
+        Keys k = p ? Keys{} : keys;
+        k.push_back({ "split.no", (uint32_t)p });
+        CHECK(write_gguf(path[p], part[p], 2, "qwen4exp", k), "wrote %s", path[p].c_str());
+    }
+    auto rows_of = [&](const char* n, const PlaneKind* pk, int64_t first, int64_t count) {
+        const size_t rb = (size_t)(C / pk->block) * pk->block_bytes;
+        const std::vector<uint8_t>& b = blocks[n];
+        return std::vector<uint8_t>(b.begin() + (long)((size_t)first * rb), b.begin() + (long)((size_t)(first + count) * rb));
+    };
+    auto cat = [](std::vector<std::vector<uint8_t>> v) {
+        std::vector<uint8_t> o;
+        for (const auto& x : v) o.insert(o.end(), x.begin(), x.end());
+        return o;
+    };
+    /* v's (or the gate's) rows from `first` on, the file's heads in the release's order */
+    auto heads = [&](int64_t first) {
+        std::vector<std::vector<uint8_t>> v;
+        for (int64_t g = 0; g < HV; ++g) v.push_back(rows_of("blk.0.attn_qkv_gate.weight", q8, first + kFile[g] * DV, DV));
+        return cat(v);
+    };
+    const char *gate = "blk.0.ffn_gate_exps.weight", *up = "blk.0.ffn_up_exps.weight";
+    struct Case { const char* name; const PlaneKind* pk; int64_t rows; std::vector<uint8_t> want; };
+    const std::vector<Case> cases = {
+        { "blk.0.ssm_inz.weight", q8, 8 + 2 * C,
+          cat({ rows_of("blk.0.attn_qkv_gate.weight", q8, 0, 8), heads(8), heads(8 + C) }) },
+        { "blk.0.ssm_inz.part1.weight", q8, C, heads(8 + C) },
+        { "blk.0.hc_attn_down.weight", q8, 6, rows_of("blk.0.hc_attn_down_inject.weight", q8, 0, 6) },
+        { "blk.0.hc_attn_inject.weight", q8, 4, rows_of("blk.0.hc_attn_down_inject.weight", q8, 6, 4) },
+        { "blk.0.ffn_gate_up_exps.1.weight", q4k, 4, cat({ rows_of(gate, q4k, 2, 2), rows_of(up, q4k, 2, 2) }) },
+        { "blk.0.ffn_down_exps.2.weight", q5k, 2, rows_of("blk.0.ffn_down_exps.weight", q5k, 4, 2) },
+        { "blk.2.hc_attn_down_inject.weight", q5k, 10, blocks["blk.2.hc_attn_down_inject.weight"] },
+        { "blk.2.attn_qg.weight", q5k, 3, blocks["blk.2.attn_q.weight"] },
+        { "blk.1.ple_ngram.weight", q8, 6, blocks["per_layer_token_embd.weight"] },
+        { "mtp.draft_head.weight", q5k, 4, blocks["output.weight"] },
+        { "probe.blk.0.ffn_down_exps.0.weight", q5k, 2, rows_of("blk.0.ffn_down_exps.weight", q5k, 0, 2) },
+    };
+    auto planes_are = [&](const char* name, const PlaneKind* pk, int64_t rows, const std::vector<float>& f,
+                          const std::vector<uint8_t>& want) {
+        const Run r = run_quant(q, path[0].c_str(), name, rows, C, &f, 7);
+        CHECK(r.st == RAD_OK, "%s: status %d", name, r.st);
+        if (r.st != RAD_OK) return;
+        std::vector<const uint8_t*> pl;
+        for (const auto& p : r.plane) pl.push_back(p.data());
+        CHECK(pack_planes(pk, r.enc, pl, rows, C) == want, "%s: the planes are its tensors' blocks", name);
+    };
+    for (const Case& c : cases) planes_are(c.name, c.pk, c.rows, dequant(c.pk, c.want, c.rows, C), c.want);
+
+    /* ssm_out: the converter hands over the release's column order either way. */
+    auto columns = [&](const std::vector<float>& f) {
+        std::vector<float> o(f.size());
+        for (int64_t r = 0; r < 5; ++r)
+            for (int64_t g = 0; g < HV; ++g)
+                std::copy_n(f.begin() + r * C + kFile[g] * DV, DV, o.begin() + r * C + g * DV);
+        return o;
+    };
+    const std::vector<uint8_t>& k_out = blocks["blk.0.ssm_out.weight"];
+    planes_are("blk.0.ssm_tiled_out.weight", q4k, 5, columns(dequant(q4k, k_out, 5, C)), k_out);
+    CHECK(run_quant(q, path[0].c_str(), "blk.0.ssm_tiled_out.weight", 5, C, nullptr, 1).st == RAD_OK, "tiled asked");
+    {
+        const std::vector<float> f = dequant(q4k, k_out, 5, C);      /* the file's order: not what the converter reads */
+        CHECK(run_quant(q, path[0].c_str(), "blk.0.ssm_tiled_out.weight", 5, C, &f, 5).st == RAD_E_FORMAT,
+              "a tiled ssm_out in the file's order is refused");
+    }
+    CHECK(run_quant(q, path[0].c_str(), "blk.0.ssm_out.weight", 5, C, nullptr, 1).st == RAD_E_UNSUPPORTED,
+          "an ssm_out whose blocks span heads is declined under its own name");
+    CHECK(run_quant(q, path[0].c_str(), "blk.1.ssm_tiled_out.weight", 5, C, nullptr, 1).st == RAD_E_UNSUPPORTED,
+          "one whose blocks do not is declined under the tiled name");
+    std::vector<uint8_t> moved;
+    const std::vector<uint8_t>& w_out = blocks["blk.1.ssm_out.weight"];
+    const size_t head_b = (size_t)(DV / q8->block) * q8->block_bytes;
+    for (int64_t r = 0; r < 5; ++r)
+        for (int64_t g = 0; g < HV; ++g) {
+            const auto at = w_out.begin() + (long)((size_t)(r * HV + kFile[g]) * head_b);
+            moved.insert(moved.end(), at, at + (long)head_b);
+        }
+    planes_are("blk.1.ssm_out.weight", q8, 5, columns(dequant(q8, w_out, 5, C)), moved);
+
+    CHECK(run_quant(q, path[0].c_str(), "blk.0.ffn_down_exps.3.weight", 2, C, nullptr, 1).st == RAD_E_UNSUPPORTED,
+          "an expert past the last is declined");
+    CHECK(run_quant(q, path[1].c_str(), "output.weight", 4, C, nullptr, 1).st == RAD_E_IO, "a second part is refused");
+    std::remove(path[1].c_str());
+    CHECK(run_quant(q, (path[0] + "x").c_str(), "output.weight", 4, C, nullptr, 1).st == RAD_E_IO, "no such file");
+    std::remove(path[0].c_str());
 }
 
 /* ---------------------------------------------------------------- the unit test */
@@ -472,6 +604,7 @@ int unit(const char* plugin) {
         std::remove(junk.c_str());
     }
     std::remove(path.c_str());
+    qwen4_names(q, base, rng);
     rmdir(dir);
     std::printf("ggx_import_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
@@ -575,7 +708,7 @@ int blocks(const char* type, const char* count, const char* seed, const char* ou
     return std::fclose(f) == 0 && ok ? 0 : 1;
 }
 
-int container(const char* rad, const char* gguf) {
+int container(const char* rad, const char* gguf, bool all) {
     ggx::GgufFile g;
     std::string why;
     if (!g.open(gguf, &why)) {
@@ -601,15 +734,15 @@ int container(const char* rad, const char* gguf) {
         if (e.enc >= h->enc_count) continue;
         const RadEncoding& enc = encs[e.enc];
         const PlaneKind* pk = kind_of_encoding(enc);
-        if (std::strcmp(quant, "ggx") != 0) {
+        if (std::strcmp(quant, "ggx") != 0 && !(pk && all)) {
             if (pk) ++n_other_blocks;
             continue;
         }
         ++n_ggx;
         int64_t rows = 0, cols = 0;
         rad_enc_view(e.rank, e.shape, &rows, &cols);
-        const std::vector<const ggx::GgufTensor*> src = ggx::resolve(g, name);
-        if (!pk || src.empty() || !lq::ggml::pack_of((uint32_t)pk->type)) {
+        const ggx::Made src = ggx::resolve(g, name);
+        if (!pk || src.rows.empty() || !lq::ggml::pack_of((uint32_t)pk->type)) {
             ++n_bad;
             std::fprintf(stderr, "FAIL %s: written by ggx, but %s\n", name,
                          !pk ? "its encoding is no block type's planes" : "no GGUF tensor resolves to it");
@@ -619,12 +752,22 @@ int container(const char* rad, const char* gguf) {
         std::vector<uint8_t> want;
         bool shape_ok = true;
         int64_t src_rows = 0;
-        for (const ggx::GgufTensor* t : src) {
-            shape_ok = shape_ok && t->type == (uint32_t)pk->type && t->dims.size() == 2 &&
-                       (int64_t)t->dims[0] == cols && (uint64_t)t->dims[1] * rsz <= t->room;
+        for (const ggx::Rows& x : src.rows) {
+            const ggx::GgufTensor* t = x.t;
+            shape_ok = shape_ok && t->type == (uint32_t)pk->type && t->dims.size() >= 2 &&
+                       (int64_t)t->dims[0] == cols && (uint64_t)t->rows() * rsz <= t->room;
             if (!shape_ok) break;
-            want.insert(want.end(), t->data, t->data + (size_t)t->dims[1] * rsz);
-            src_rows += (int64_t)t->dims[1];
+            const uint8_t* at = t->data + (size_t)x.first * rsz;
+            want.insert(want.end(), at, at + (size_t)x.count * rsz);
+            src_rows += x.count;
+        }
+        if (shape_ok && src.move) {
+            const size_t ub = (size_t)(src.unit / pk->block) * pk->block_bytes;
+            std::vector<uint8_t> w(want.size());
+            for (size_t r = 0; r * rsz < want.size(); ++r)
+                for (size_t j = 0; j < src.from.size(); ++j)
+                    std::memcpy(&w[r * rsz + j * ub], &want[r * rsz + (size_t)src.from[j] * ub], ub);
+            want.swap(w);
         }
         if (!shape_ok || src_rows != rows || (int)e.n_planes != enc.n_planes) {
             ++n_bad;
@@ -649,20 +792,21 @@ int container(const char* rad, const char* gguf) {
     for (const auto& kv : by_type)
         std::printf("ggx-container: %-8s %5lld weight(s), %12lld block bytes identical to the GGUF's\n",
                     kv.first.c_str(), kv.second.weights, kv.second.bytes);
-    std::printf("ggx-container: %lld weight(s) written by ggx, %lld failed; %lld block-coded weight(s) "
+    std::printf("ggx-container: %lld weight(s) %s, %lld failed; %lld block-coded weight(s) "
                 "written by another quantiser or stock's own import (not checked here)\n",
-                n_ggx, n_bad, n_other_blocks);
+                n_ggx, all ? "in GGUF blocks" : "written by ggx", n_bad, n_other_blocks);
     return n_bad || !n_ggx ? 1 : 0;
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc == 4 && !std::strcmp(argv[1], "--container")) return container(argv[2], argv[3]);
+    if (argc == 4 && !std::strcmp(argv[1], "--container")) return container(argv[2], argv[3], false);
+    if (argc == 4 && !std::strcmp(argv[1], "--container-all")) return container(argv[2], argv[3], true);
     if (argc == 4 && !std::strcmp(argv[1], "--same-planes")) return same_planes(argv[2], argv[3]);
     if (argc == 6 && !std::strcmp(argv[1], "--blocks")) return blocks(argv[2], argv[3], argv[4], argv[5]);
     if (argc == 2 && argv[1][0] != '-') return unit(argv[1]);
-    std::fprintf(stderr, "usage: %s PLUGIN.so | --container FILE.rad FILE.gguf | --same-planes A.rad B.rad | "
+    std::fprintf(stderr, "usage: %s PLUGIN.so | --container[-all] FILE.rad FILE.gguf | --same-planes A.rad B.rad | "
                          "--blocks TYPE N SEED OUT.bin\n", argv[0]);
     return 2;
 }
