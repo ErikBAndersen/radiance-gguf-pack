@@ -1,5 +1,42 @@
 # Changelog
 
+## 2.13.0-r0.1.0 (DRAFT, unreleased)
+
+The pack ported from Radiance 2.12.1 to Radiance 2.13.0 (commit fdf733d9, plugin ABI 53). What the
+pack serves is unchanged by the port. The 2.11.0 and 2.12.1 ports below were never released, so
+this entry follows from 2.10.1-r0.1.0 through them. **Nothing here was measured on a card: no
+speed, no fidelity, no served token.** It was built and its host tests run against an SDK
+installed from a source build of the unmodified v2.13.0 tree (gfx1201, FFmpeg off), because no
+stock 2.13.0 image was at hand; `tools/build.sh` still takes the SDK from the stock image by
+default, and a build against that image is the one to release.
+
+### Changed
+
+- Plugin ABI 53: `find_package(radiance 53)` and the ABI check in `CMakeLists.txt`, the ABI the
+  kernel-row test expects, `radiance_abi` in the release manifest. 2.13.0's ABI changes are new
+  layout rows (control vectors, a tool-call channel, a video-generation continuation), one new op
+  (`flow_sampler`) and one new parameter (`logit_bias`); none is in an op, a row or a structure the
+  pack's plugins declare or fill, so no pack source changed for it beyond the number.
+- The version strings, the default image of `tools/build.sh`, `tools/gguf-exact-convert.py`,
+  `tools/package-release.sh` and `examples/serve-docker.sh`, and the text that names the stock
+  release, now say 2.13.0.
+- `vendor/radiance/arch/rad_linear.h` rebased on 2.13.0's (a three-way merge from 2.12.1's, no
+  conflict markers). 2.13.0 took out `LinearQ`'s plain bf16 view of a LoRA-adapted weight (79 lines
+  net); the pack's mixed-type parts and add_rmsnorm fold are kept. One line of the pack's
+  mixed-parts branch cleared the member that went with that view and was removed by hand.
+- Re-vendored from 2.13.0 where upstream changed and the pack has no change in the file:
+  `libref/ref_ops.h`, `libr4d/r4d.h`, `libr4d/r4d_plugin.h`. Every other vendored file is
+  byte-identical upstream between 2.12.1 and 2.13.0 (`radiance-target.json` says so file by file).
+- `ggx_r4d`'s `rad_plugin_open` returns at once where `/dev/kfd` cannot be opened for reading and
+  writing, as stock libr4d's does since 2.13.0.
+- `LICENSES/NOTICE-radiance` is Radiance 2.13.0's NOTICE; `NOTICE` names 2.13.0.
+
+### Not changed, but relevant
+
+- 2.13.0 changes no GGUF kernel row, no GGUF op schema and nothing in libquant. Stock
+  `rad-convert` 2.13.0 still imports only q8_0, q4_K, q6_K, q5_1 and iq2_xxs as planes without a
+  recipe.
+
 ## 2.12.1-r0.1.0 (DRAFT, unreleased)
 
 The pack ported from Radiance 2.11.0 to Radiance 2.12.1 (commit 60883f88). The plugin ABI is 52 in

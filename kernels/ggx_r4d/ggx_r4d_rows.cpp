@@ -9,7 +9,7 @@
  * rows are libr4d's GGUF block family as our series has it (pack/vendor/libr4d: r4d_ds41_ggml.hip,
  * r4d_ggml_wmma.hip, the multi-row decode form, the one-row Q4_K / Q6_K GEMV, and the row table
  * r4d_ds41_ggml.inc), included here unchanged and renamed ggx_<row> so no row name is shared with
- * stock libr4d. Against stock 2.12.1 they add:
+ * stock libr4d. Against stock 2.13.0 they add:
  *
  *   - 14 block types stock does not read (K1, 48b1f031): q4_0 q4_1 q5_0 q5_1 q4_K q2_K q3_K
  *     iq4_xs iq2_xs iq2_s iq3_s iq1_m q2_0 q1_0, on the decode, tiled, WMMA and lookup kernels;
@@ -35,6 +35,7 @@
 #include "rad_row_macros.h"
 
 #include <dirent.h>
+#include <unistd.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -113,6 +114,9 @@ extern "C" const RadPluginInfo* rad_plugin_info(void) { return &kInfo; }
  * library is compiled for (stock libr4d also takes the rest of gfx12 through gfx12-generic), so no
  * row of this library is offered where its code objects do not run. */
 extern "C" int rad_plugin_open(void) {
+    /* 2.13.0: the topology may be listed where the device node cannot be opened (a container given
+     * /sys and no /dev/kfd); nothing can launch there, so there is nothing to decline. */
+    if (::access("/dev/kfd", R_OK | W_OK) != 0) return RAD_OK;
     const char* root = "/sys/class/kfd/kfd/topology/nodes";
     DIR* d = opendir(root);
     if (!d) return RAD_OK;
