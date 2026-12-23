@@ -539,7 +539,6 @@ def main(argv=None):
             "block types need: %s" % (plugins, ", ".join(info["ggx"])))
         return 2
     name = "gguf-exact-convert-%d" % os.getpid()
-    os.makedirs(os.path.dirname(out), exist_ok=True)
     cmd = ["timeout", "-k", "120", str(a.timeout), "docker", "run", "--rm", "--init",
            "--name", name, "--network", "none", "--user", "%d:%d" % (os.getuid(), os.getgid()),
            "-v", "%s:/plugins:ro" % plugins,
@@ -556,6 +555,7 @@ def main(argv=None):
     if a.dry_run:
         print(" ".join(shlex.quote(c) for c in cmd))
         return 0
+    os.makedirs(os.path.dirname(out), exist_ok=True)
     try:
         make_parts()
         rc = subprocess.call(cmd)
