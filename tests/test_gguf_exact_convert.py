@@ -3,7 +3,8 @@
 # Copyright 2026 Erik Andersen
 """Host tests of tools/gguf-exact-convert.py on small GGUF files written here (no model needed):
 the header reader, the Llama 3 rotary scaling recovered from rope_freqs.weight (Meta's values and
-others, a tensor that is not llama3 refused), the block-type check, the sampling keys and the
+others, a tensor that is not llama3 refused), the block-type check and the importer rule it adds,
+the sampling keys and the
 SentencePiece-without-merges refusal. The rope_freqs tensors are computed as llama.cpp's
 conversion/llama.py computes them (generate_extra_tensors), in f32."""
 import importlib.util
@@ -135,10 +136,38 @@ class Plan(unittest.TestCase):
         p = self.plan(llama_kvs(), [QK])
         self.assertNotIn("rope_scaling.rope_type", p)
 
-    def test_block_types_stock_does_not_import_are_refused_by_name(self):
+    def test_block_types_stock_does_not_import_use_the_importer(self):
         q5k = ("blk.0.ffn_down.weight", [256, 128], 13, b"\0" * (128 * 176))
+        info = {}
+        self.plan(llama_kvs(), [QK, q5k], info=info)
+        self.assertEqual(info["ggx"], ["q5_K"])
+        self.assertTrue(any("*=ggx:src=FILE" in m and "q5_K" in m for m in self.log))
+        # only stock's own types: no rule, unless asked for
+        info = {}
+        self.plan(llama_kvs(), [QK], info=info)
+        self.assertEqual(info["ggx"], [])
+        self.plan(llama_kvs(), [QK, q5k], importer="always", info=info)
+        self.assertEqual(info["ggx"], ["q4_K", "q5_K"])
+        # --importer never: the release behaviour, refused by tensor name
         with self.assertRaisesRegex(gec.GgufError, r"blk\.0\.ffn_down\.weight \(q5_K\)"):
-            self.plan(llama_kvs(), [QK, q5k])
+            self.plan(llama_kvs(), [QK, q5k], importer="never")
+
+    def test_types_nothing_imports_are_refused_by_name(self):
+        for t, name, size in ((42, "q2_0", 34), (41, "q1_0", 18), (1, "f16", 2 * 256), (34, "tq1_0", 54)):
+            bad = ("blk.0.ffn_down.weight", [256, 128], t, b"\0" * (128 * size))
+            with self.assertRaisesRegex(gec.GgufError, r"blk\.0\.ffn_down\.weight \(%s\)" % name):
+                self.plan(llama_kvs(), [QK, bad])
+
+    def test_the_importer_list_is_the_plugins(self):
+        with open(os.path.join(HERE, "..", "quant", "ggx_import", "ggx_import.cpp")) as f:
+            src = f.read()
+        body = src[src.index("bool stock_decodes"):]
+        body = body[:body.index("default:")]
+        import re
+        got = set()
+        for m in re.findall(r"GGML_TYPE_(\w+)", body):
+            got.add(m.lower()[:-2] + "_K" if m.endswith("_K") else m.lower())
+        self.assertEqual(got, gec.GGX)
 
     def test_sampling_keys_are_mapped_and_others_listed(self):
         p = self.plan(llama_kvs(**{"general.sampling.temp": 0.5, "general.sampling.top_k": 20,
@@ -175,6 +204,41 @@ class Plan(unittest.TestCase):
                      "--set quantization_config.quant_method=gguf_exact", "--max-ctx 8192",
                      "-o /out/o.rad"):
             self.assertIn(want, cmd)
+        self.assertNotIn("ggx", cmd)
+
+    def run_main(self, args):
+        import io
+        import contextlib
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = gec.main(args)
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_dry_run_command_with_the_importer(self):
+        q5k = ("blk.0.ffn_down.weight", [256, 128], 13, b"\0" * (128 * 176))
+        write_gguf(self.path, llama_kvs(), [QK, q5k])
+        home = os.path.join(self.dir.name, "home")
+        os.makedirs(os.path.join(home, "architectures"))
+        out = os.path.join(self.dir.name, "o.rad")
+        # the plugin directory must hold the importer
+        rc, _, err = self.run_main([self.path, "-o", out, "--plugins", home, "--dry-run"])
+        self.assertEqual(rc, 2)
+        self.assertIn("quantizers/ggx_import.so", err)
+        os.makedirs(os.path.join(home, "quantizers"))
+        open(os.path.join(home, "quantizers", "ggx_import.so"), "w").close()
+        rc, cmd, _ = self.run_main([self.path, "-o", out, "--plugins", home, "--dry-run"])
+        self.assertEqual(rc, 0)
+        self.assertIn("--quant '*=ggx:src=/in/m.gguf'", cmd)
+        # --local: the rule names the file where it is
+        rc, cmd, _ = self.run_main([self.path, "-o", out, "--local", "--dry-run"])
+        self.assertEqual(rc, 0)
+        self.assertIn("--quant '*=ggx:src=%s'" % self.path, cmd)
+        # a comma in the path cannot be written in a rule
+        comma = os.path.join(self.dir.name, "a,b.gguf")
+        os.rename(self.path, comma)
+        rc, _, err = self.run_main([comma, "-o", out, "--local", "--dry-run"])
+        self.assertEqual(rc, 2)
+        self.assertIn("comma", err)
 
 
 if __name__ == "__main__":

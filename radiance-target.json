@@ -57,6 +57,7 @@
     { "local": "kernels/ggx_host/ggx_rows.cpp",        "from": "libref/ref_registry.cpp's ROW_GGML rows (fb0b4a3c; 127f1647 adds no GGUF row to it), constrained to the K1 types; fdf733d9 adds no GGUF row to it" },
     { "local": "kernels/ggx_r4d/ggx_r4d_rows.cpp",     "from": "libr4d/r4d_rows.cpp (fb0b4a3c; 127f1647 changes no GGUF row or its chain rule): exports, the KFD check, the GGUF rows' chain rule; rows renamed ggx_*; fdf733d9 changes no GGUF row, and its rad_plugin_open returns at once where /dev/kfd cannot be opened for reading and writing, which the pack's copy now does too" },
     { "local": "kernels/ggx_r4d/ggx_r4d_shapes.cpp",   "from": "libr4d/r4d_shapes.cpp (fb0b4a3c; 127f1647 changes no GGUF shape), the GGUF rows' part only; fdf733d9 changes none of it" },
+    { "local": "quant/ggx_import/ggx_import.cpp",      "from": "written for the pack after libquant/lq_ggml.cpp's `ggml` quantiser (fdf733d9: encoding_of, write_shared and the per-row unpack are the calls it makes) and radiance-ktq's ktqi (a quantiser that reads its own source file by name); it replaces, for the pack, the series' core change 48c33fcf (rad-convert importing llama.cpp's other block types as their planes)" },
     { "local": "tools/gguf-exact-convert.py",          "from": "the Llama 3 recovery of 1ecb53ae (core/format/checkpoint.cpp, series), ported to Python" }
   ]
 }

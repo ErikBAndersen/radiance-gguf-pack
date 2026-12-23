@@ -10,6 +10,36 @@ installed from a source build of the unmodified v2.13.0 tree (gfx1201, FFmpeg of
 stock 2.13.0 image was at hand; `tools/build.sh` still takes the SDK from the stock image by
 default, and a build against that image is the one to release.
 
+### Added
+
+- **The importer quantiser `ggx`** (`quantizers/ggx_import.so`, `quant/ggx_import/`). Stock
+  `rad-convert` writes a GGUF tensor's blocks as their planes by itself for q8_0, q4_K, q6_K, q5_1
+  and iq2_xxs only; with the rule `--quant '*=ggx:src=FILE.gguf'` the pack now writes the file's
+  own blocks as their planes for q4_0, q4_1, q5_0, q2_K, q3_K, q5_K, iq4_nl, iq4_xs, iq2_xs,
+  iq2_s, iq3_xxs, iq3_s, iq1_s and iq1_m too (and for stock's five, with the same planes). Nothing
+  is quantised: the f32 `rad-convert` hands over is a check against the pack's dequantisation of
+  the same blocks, and a weight that fails it is refused by name. It reads the GGUF's header and
+  tensor table itself (`ggx_gguf.h`, versions 2 and 3, one file: a part of a split GGUF is refused
+  by name) and finds a weight's tensors by the names `gguf_exact` declares (`ggx_names.h`: fused
+  q|k|v and gate|up, their parts, a tied head, the plugin's probes).
+- `tools/gguf-exact-convert.py` adds that rule by itself when a tensor needs it (`--importer
+  auto|always|never`), and no longer refuses such files. `gguf_exact`'s refusal of a tensor
+  converted without the rule now names the rule.
+- Host tests: `ggx_import` (the plugin loaded with dlopen and driven as `rad-convert` drives a
+  quantiser: for each of the 19 types the planes it writes pack back to the file's bytes; names,
+  declines, refusals, the f32 check) and `ggx_convert` (stock `rad-convert` with the pack on a
+  small llama GGUF written by the test, holding all 19 types: every weight `ggx` wrote is the
+  GGUF's blocks byte for byte; a file of stock's five types gives the same planes with and without
+  the rule; a rule naming another file stops the conversion).
+- **Not covered, and why:** q1_0, q2_0, tq1_0, tq2_0, mxfp4 and nvfp4. Stock `rad-convert` 2.13.0
+  has no dequantiser for them (`libquant/lq_ggml_dequant.cpp`) and reads a weight's values before
+  it calls a quantiser (`core/format/quantise.cpp`), so no plugin is reached for such a tensor.
+  The pack's card kernels read q1_0 and q2_0; those files still need a converter change upstream
+  or the fork.
+- **Not done on a card:** no container written through the importer has been served. The planes
+  are held to the file's bytes on the host; that the kernels then read them as they read the
+  fork's containers is expected (same plane layout, same kernels) and not yet seen.
+
 ### Changed
 
 - Plugin ABI 53: `find_package(radiance 53)` and the ABI check in `CMakeLists.txt`, the ABI the

@@ -3,7 +3,7 @@
 # package-release.sh BUILD_DIR DIST_DIR -- the release tarball from a build (tools/build.sh), local
 # only: DIST_DIR/radiance-gguf-pack-<version>-gfx1201.tar.xz and its .sha256. Uploads nothing.
 #
-# The tarball's top directory is itself a plugin directory (architectures/, kernels/) to put ahead
+# The tarball's top directory is itself a plugin directory (architectures/, kernels/, quantizers/) to put ahead
 # of the image's on radiance-home, with the converter wrapper, the example, the documents and
 # plugin-manifest.json (each plugin's sha256 and the Radiance it was built against).
 set -euo pipefail
@@ -14,7 +14,7 @@ VER=$(sed -n 's/^set(GGUF_PACK_VERSION "\([0-9A-Za-z.-]*\)")$/\1/p' "$PACK/CMake
 [ -n "$VER" ] || { echo "no GGUF_PACK_VERSION in CMakeLists.txt" >&2; exit 1; }
 NAME=radiance-gguf-pack-$VER-gfx1201
 H=$B/radiance_home
-for so in architectures/gguf_exact.so kernels/ggx_r4d.so kernels/ggx_host.so; do
+for so in architectures/gguf_exact.so kernels/ggx_r4d.so kernels/ggx_host.so quantizers/ggx_import.so; do
   [ -f "$H/$so" ] || { echo "missing $H/$so (build with ROCm for ggx_r4d)" >&2; exit 1; }
 done
 grep -q 'build rc=0' "$B/build.rc" && ! grep -q 'ctest rc=[1-9]' "$B/build.rc" \
@@ -23,9 +23,10 @@ grep -q 'build rc=0' "$B/build.rc" && ! grep -q 'ctest rc=[1-9]' "$B/build.rc" \
 mkdir -p "$DIST"; DIST=$(cd "$DIST" && pwd)
 STAGE=$(mktemp -d); trap 'rm -rf "$STAGE"' EXIT
 R=$STAGE/$NAME
-mkdir -p "$R/architectures" "$R/kernels" "$R/tools" "$R/examples" "$R/LICENSES"
+mkdir -p "$R/architectures" "$R/kernels" "$R/quantizers" "$R/tools" "$R/examples" "$R/LICENSES"
 cp "$H/architectures/gguf_exact.so" "$R/architectures/"
 cp "$H/kernels/ggx_r4d.so" "$H/kernels/ggx_host.so" "$R/kernels/"
+cp "$H/quantizers/ggx_import.so" "$R/quantizers/"
 cp "$PACK/tools/gguf-exact-convert.py" "$R/tools/"
 cp "$PACK/examples/serve-docker.sh" "$R/examples/"
 cp "$PACK/README.md" "$PACK/CHANGELOG.md" "$PACK/LICENSE" "$PACK/NOTICE" "$PACK/radiance-target.json" "$R/"
@@ -38,7 +39,7 @@ DIRTY=$(git -C "$PACK" status --porcelain -- . 2>/dev/null | head -1)
   printf '  "radiance_version": "2.13.0",\n  "radiance_abi": 53,\n  "radiance_image": "stilldeadcode/radiance:2.13.0",\n'
   printf '  "gpu_targets": ["gfx1201"],\n  "container_quant": "gguf_exact",\n  "plugins": [\n'
   first=1
-  for so in architectures/gguf_exact.so kernels/ggx_r4d.so kernels/ggx_host.so; do
+  for so in architectures/gguf_exact.so kernels/ggx_r4d.so kernels/ggx_host.so quantizers/ggx_import.so; do
     [ $first = 1 ] || printf ',\n'; first=0
     printf '    { "path": "%s", "sha256": "%s" }' "$so" "$(sha256sum "$R/$so" | cut -d' ' -f1)"
   done

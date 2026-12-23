@@ -20,6 +20,8 @@
 #   architectures/gguf_exact.so  llama and qwen3 GGUFs served from their blocks (arch/gguf_exact)
 #   kernels/ggx_r4d.so           the GGUF block ops on RDNA4 (gfx1201), the series' libr4d rows
 #   kernels/ggx_host.so          the GGUF block ops on the host for the block types stock cannot rebuild
+#   quantizers/ggx_import.so     `ggx`, the importer: a GGUF tensor's own blocks written as their planes
+#                                by stock rad-convert, for the block types it imports only through a rule
 cmake_minimum_required(VERSION 3.21)
 project(radiance_gguf_pack LANGUAGES C CXX)
 # The release name: the Radiance release the pack is built for, then the pack's own version
@@ -63,11 +65,12 @@ function(pack_bind_local tgt)
 endfunction()
 
 # The release name reaches each plugin through the one file that states its plugin info, so a new
-# name rebuilds three small units and not the device kernels.
+# name rebuilds four small units and not the device kernels.
 set_source_files_properties(
   ${PACK_SRC}/arch/gguf_exact/gguf_exact.cpp
   ${PACK_SRC}/kernels/ggx_host/ggx_rows.cpp
   ${PACK_SRC}/kernels/ggx_r4d/ggx_r4d_rows.cpp
+  ${PACK_SRC}/quant/ggx_import/ggx_import.cpp
   PROPERTIES COMPILE_DEFINITIONS "GGUF_PACK_VERSION=\"${GGUF_PACK_VERSION}\"")
 
 # ---------------------------------------------------------------- gguf_exact (architecture)
@@ -103,6 +106,22 @@ if(OpenMP_CXX_FOUND)
   target_link_libraries(ggx_host PRIVATE OpenMP::OpenMP_CXX)
 else()
   message(WARNING "ggx_host: no OpenMP -- its rows run single-threaded")
+endif()
+
+# ---------------------------------------------------------------- ggx_import (quantiser)
+# `ggx`: for a weight a recipe rule gives it, the GGUF tensors' own blocks unpacked into libquant's
+# planes (K1's plane table, the same copy the other plugins read them through). It quantises
+# nothing; the f32 stock rad-convert hands over is compared with K1's dequantisation of the blocks
+# it writes, so it is compiled as stock libquant is (-ffp-contract=off -fno-fast-math): the two
+# dequantisers then round alike. No engine symbol beyond the C++ runtime: it reads the GGUF itself.
+rad_add_plugin(ggx_import quantizers
+  SOURCES ${PACK_SRC}/quant/ggx_import/ggx_import.cpp
+          ${PACK_LQ_SOURCES} ${PACK_LQ}/lq_ggml_dequant.cpp
+  INCLUDES ${PACK_SRC}/quant/ggx_import ${PACK_LQ})
+target_compile_options(ggx_import PRIVATE -ffp-contract=off -fno-fast-math)
+pack_bind_local(ggx_import)
+if(OpenMP_CXX_FOUND)
+  target_link_libraries(ggx_import PRIVATE OpenMP::OpenMP_CXX)
 endif()
 
 # ---------------------------------------------------------------- ggx_r4d (RDNA4 kernels)

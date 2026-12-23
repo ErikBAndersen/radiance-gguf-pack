@@ -128,7 +128,7 @@ server:
 
 and mount it at `/plugins` (`-v $PWD/radiance-gguf-pack-2.13.0-r0.1.0-gfx1201:/plugins:ro`).
 `examples/serve-docker.sh` does both. `rad-info --plugins` in the same container lists
-`gguf_exact`, `ggx_r4d` and `ggx_host`.
+`gguf_exact`, `ggx_r4d`, `ggx_host` and `ggx_import`.
 
 Release names give the Radiance release first, then the pack's own version: 2.13.0-r0.1.0 is
 release 0.1.0 of the pack, for Radiance 2.13.0 (plugin ABI 53). It is built for that release only;
@@ -154,21 +154,59 @@ stock `rad-convert` does not take from the file:
 - Llama 3's rotary scaling, which llama.cpp stores as the tensor `rope_freqs.weight`. The wrapper
   recovers the parameters and recomputes every entry within 1e-5; any other tensor is refused.
 - The file's sampling defaults (`general.sampling.*`), mapped to Radiance's `generation.*`.
-- A check of the block types. Tensors of a type stock `rad-convert` cannot import are refused by
-  name.
+- The block types. Stock `rad-convert` writes q8_0, q4_K, q6_K, q5_1 and iq2_xxs tensors as their
+  planes by itself. For a file with any other block type the pack's importer handles, the wrapper
+  adds the recipe rule `--quant '*=ggx:src=FILE.gguf'` (see "The importer" below). Tensors of a
+  type neither can take are refused by name.
 - SentencePiece vocabularies without merges (Mistral v0.3, for one). Stock Radiance's GGUF
   vocabulary reader builds them with no merges and tokenises wrongly, so the wrapper asks for the model's `tokenizer.json`, or for
   `--allow-spm-as-bpe` if your client sends token ids.
 
 It runs `rad-convert` in the stock image (`--docker`, the default) or from your PATH (`--local`).
 
+### The importer (`ggx`)
+
+Stock `rad-convert` reaches every other GGUF block type only through a recipe rule, and a rule
+that quantises starts from the dequantised values, so the blocks would be chosen a second time.
+`quantizers/ggx_import.so` is a quantiser plugin that chooses nothing. Under the rule
+
+```sh
+rad-convert model.gguf --quant '*=ggx:src=/path/model.gguf' \
+    --set quantization_config.quant_method=gguf_exact -o model.rad
+```
+
+it finds, for each weight, the GGUF tensors the weight is made of (by the names `gguf_exact`
+declares, in the file `src` names: the file being converted, by the path `rad-convert` sees) and
+writes their own blocks as the planes Radiance's libquant defines for that type. Unpacking a block
+into planes moves bits and rounds nothing. The values `rad-convert` hands a quantiser are used only
+as a check: each row is compared with the pack's own dequantisation of the blocks being written,
+and a weight whose rows differ is refused by name. It is the pattern
+[radiance-ktq](https://codeberg.org/keptn42/radiance-ktq)'s `ktqi` uses for its own format.
+
+- **Types it writes (19):** q4_0 q4_1 q5_0 q5_1 q8_0 q2_K q3_K q4_K q5_K q6_K iq4_nl iq4_xs
+  iq2_xxs iq2_xs iq2_s iq3_xxs iq3_s iq1_s iq1_m. For the five stock imports by itself it writes
+  the same planes stock does (the host tests compare the two containers plane for plane).
+- **Not covered:** q1_0, q2_0, tq1_0, tq2_0, mxfp4, nvfp4. Stock `rad-convert` 2.13.0 has no
+  dequantiser for them, and it reads a weight's values before it calls any quantiser, so no plugin
+  is reached; these need a change in Radiance's converter. f16 matrices are not block-coded and
+  are not the importer's.
+- **One file.** A part of a split GGUF is refused by name; join the parts first (llama.cpp's
+  `gguf-split --merge`). A path with a comma cannot be written in a rule.
+- **Float tensors** (norms, an f32 or bf16 matrix) are declined, and `rad-convert` keeps them as
+  they are, as without the rule. `rad-convert` treats a rule that declines a GGUF *block* tensor as
+  an error, so a block tensor the importer cannot take stops the conversion; nothing is quantised
+  behind your back.
+- Conversion through the rule is slower than stock's own import: `rad-convert` dequantises every
+  row first. It was tested on the host only (synthetic files of every type; see CHANGELOG for
+  what was run); no container written this way has been served on a card yet.
+
 ## Limits
 
-- **Block types:** q8_0, q4_K, q6_K, q5_1 and iq2_xxs, with f32 and bf16 tensors, which is what
-  stock `rad-convert` 2.13.0 imports without a recipe. That covers Q4_K_M, Q6_K and Q8_0 files of
-  Llama and Mistral whose tensors are all of those types. A file with q5_K, q5_0, q4_0, iq4_nl or
-  any other block type is refused by tensor name. The card kernels already read 21 block types; the
-  gap is in the converter.
+- **Block types:** q8_0, q4_K, q6_K, q5_1 and iq2_xxs are imported by stock `rad-convert` 2.13.0
+  itself; q4_0, q4_1, q5_0, q2_K, q3_K, q5_K, iq4_nl, iq4_xs, iq2_xs, iq2_s, iq3_xxs, iq3_s, iq1_s
+  and iq1_m go through the pack's importer rule (new in this draft, host-tested only). f32 and bf16
+  tensors are kept. q1_0, q2_0, tq1_0, tq2_0, mxfp4 and f16 matrices are refused by tensor name:
+  the card kernels read q1_0 and q2_0, but stock's converter cannot read those files.
 - **Architectures:** llama.cpp's `llama` (Llama 3.x, Mistral) and `qwen3` (dense). Qwen4 GGUFs
   come in the next release (r0.2.0); they need converter fixes in Radiance itself.
 - **Nothing is cast:** every weight is served as the file stores it. The convert log shows the

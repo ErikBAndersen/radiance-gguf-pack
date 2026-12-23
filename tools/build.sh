@@ -9,7 +9,7 @@
 #   2. cmake + ninja in $BUILDER, the pack source and the SDK read-only, -DCMAKE_PREFIX_PATH=/sdk.
 #   3. ctest -L host.
 #
-# Output: BUILD_DIR/radiance_home/{architectures,kernels}/*.so, the plugin directory to mount, and
+# Output: BUILD_DIR/radiance_home/{architectures,kernels,quantizers}/*.so, the plugin directory to mount, and
 # BUILD_DIR/{configure,build,ctest}.log, build.rc.
 #
 # Environment (defaults in brackets):

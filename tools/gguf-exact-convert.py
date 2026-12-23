@@ -6,7 +6,8 @@ gguf_exact plugin serves from the file's own blocks, with STOCK rad-convert (Rad
 
 It reads the GGUF header (and one small tensor, rope_freqs.weight) and runs
 
-    rad-convert FILE.gguf --set quantization_config.quant_method=gguf_exact [--set ...] -o OUT.rad
+    rad-convert FILE.gguf --set quantization_config.quant_method=gguf_exact [--set ...] \
+        [--quant '*=ggx:src=FILE.gguf'] -o OUT.rad
 
 adding what stock rad-convert does not take from the file itself:
 
@@ -17,8 +18,14 @@ adding what stock rad-convert does not take from the file itself:
     in-tree reader does), and passed as --set rope_scaling.*. Any other rope_freqs.weight is refused.
   * The file's sampling defaults (general.sampling.temp / top_k / top_p / min_p) as the engine's
     generation.* keys. Other general.sampling.* keys are listed as not used.
-  * A check of the block types against what stock rad-convert imports without a recipe (q8_0, q4_K,
-    q6_K, q5_1, iq2_xxs, beside f32 and bf16); any other type is refused by tensor name.
+  * The block types. Stock rad-convert imports q8_0, q4_K, q6_K, q5_1 and iq2_xxs as their planes
+    by itself (f32 and bf16 tensors are kept as they are). A file with any other block type the
+    pack's importer writes (q4_0 q4_1 q5_0 q2_K q3_K q5_K iq4_nl iq4_xs iq2_xs iq2_s iq3_xxs iq3_s
+    iq1_s iq1_m) is converted with the rule `*=ggx:src=FILE.gguf`: the pack's quantiser plugin
+    `ggx` (quantizers/ggx_import.so) then writes each tensor's own blocks as their planes, and
+    checks them against the f32 rad-convert read. Any other type is refused by tensor name (q1_0,
+    q2_0, tq1_0, tq2_0, mxfp4: stock rad-convert cannot read them; f16, which no rule here keeps).
+    --importer always uses the rule for every file, never refuses the file instead.
   * A SentencePiece vocabulary without merges (Mistral v0.3, Gemma): stock Radiance tokenises it
     as BPE over single characters, so text prompts would not match llama.cpp. Give the model's
     tokenizer.json (--tokenizer) or say --allow-spm-as-bpe (for token-id clients only).
@@ -40,11 +47,16 @@ GGML_TYPES = {
     10: "q2_K", 11: "q3_K", 12: "q4_K", 13: "q5_K", 14: "q6_K", 15: "q8_K", 16: "iq2_xxs",
     17: "iq2_xs", 18: "iq3_xxs", 19: "iq1_s", 20: "iq4_nl", 21: "iq3_s", 22: "iq2_s",
     23: "iq4_xs", 24: "i8", 25: "i16", 26: "i32", 27: "i64", 28: "f64", 29: "iq1_m", 30: "bf16",
-    34: "tq1_0", 35: "tq2_0", 39: "mxfp4",
+    34: "tq1_0", 35: "tq2_0", 39: "mxfp4", 41: "q1_0", 42: "q2_0",
 }
 # Stock 2.13.0 rad-convert imports these GGUF block types as planes with no recipe
 # (core/format/checkpoint.cpp, ggml_plane_encoding); f32 and bf16 tensors are kept as they are.
 IMPORTED = {"q8_0", "q4_K", "q6_K", "q5_1", "iq2_xxs"}
+# The pack's importer quantiser `ggx` (quant/ggx_import) writes these as their planes through the
+# rule this script adds: the types stock rad-convert can dequantise and the pack's libquant has
+# planes for. The list in quant/ggx_import/ggx_import.cpp (stock_decodes) is the same one.
+GGX = IMPORTED | {"q4_0", "q4_1", "q5_0", "q2_K", "q3_K", "q5_K", "iq4_nl", "iq4_xs", "iq2_xs",
+                  "iq2_s", "iq3_xxs", "iq3_s", "iq1_s", "iq1_m"}
 KEPT = {"f32", "bf16"}
 ARCHES = {"llama", "qwen3"}
 SAMPLING = {   # GGUF general.sampling.* -> the engine's generation.* (core/gen_config.cpp)
@@ -180,8 +192,10 @@ def g17(x):
     return "%.17g" % x
 
 
-def plan(path, tokenizer=None, allow_spm_as_bpe=False, log=print):
-    """The --set pairs for one GGUF, or GgufError naming what is refused."""
+def plan(path, tokenizer=None, allow_spm_as_bpe=False, log=print, importer="auto", info=None):
+    """The --set pairs for one GGUF, or GgufError naming what is refused. `importer` is auto (use
+    the pack's `ggx` rule when a tensor needs it), always or never; `info`, a dict when given,
+    gets "ggx": the block types that need the rule, sorted (empty when the rule is not used)."""
     kv, tensors, _, freqs = read_gguf(path, want_tensor="rope_freqs.weight")
     arch = kv.get("general.architecture")
     if arch not in ARCHES:
@@ -189,20 +203,39 @@ def plan(path, tokenizer=None, allow_spm_as_bpe=False, log=print):
     sets = [("quantization_config.quant_method", "gguf_exact")]
 
     # Block types.
-    bad, counts = [], {}
+    bad, counts, need = [], {}, set()
     for name, dims, t, _ in tensors:
         tn = GGML_TYPES.get(t, "type %d" % t)
         counts[tn] = counts.get(tn, 0) + 1
         if name == "rope_freqs.weight":
             continue
-        if tn not in IMPORTED and tn not in KEPT:
+        if tn in IMPORTED or tn in KEPT:
+            continue
+        if tn in GGX and importer != "never":
+            need.add(tn)
+        else:
             bad.append("%s (%s)" % (name, tn))
     log("types: " + ", ".join("%s %d" % (k, counts[k]) for k in sorted(counts)))
     if bad:
+        some = ", ".join(bad[:8]) + (" ..." if len(bad) > 8 else "")
+        if importer == "never":
+            raise GgufError(
+                "%d tensor(s) of block types stock rad-convert 2.13.0 does not import without a "
+                "recipe (it imports %s), and --importer never: %s"
+                % (len(bad), ", ".join(sorted(IMPORTED)), some))
         raise GgufError(
-            "%d tensor(s) of block types stock rad-convert 2.13.0 does not import without a "
-            "recipe (it imports %s): %s%s" % (len(bad), ", ".join(sorted(IMPORTED)),
-                                              ", ".join(bad[:8]), " ..." if len(bad) > 8 else ""))
+            "%d tensor(s) of types neither stock rad-convert 2.13.0 imports (%s) nor the pack's "
+            "importer writes (%s): %s" % (len(bad), ", ".join(sorted(IMPORTED)),
+                                          ", ".join(sorted(GGX - IMPORTED)), some))
+    if importer == "always":
+        need |= {t for t in counts if t in GGX}
+    if need:
+        log("importer: the rule *=ggx:src=FILE writes the file's own blocks as their planes (%s "
+            "%s); quantizers/ggx_import.so of the pack must be on RADIANCE_HOME"
+            % (", ".join(sorted(need)),
+               "need it" if importer == "auto" else "and every other block type, --importer always"))
+    if info is not None:
+        info["ggx"] = sorted(need)
 
     # Llama 3 rotary scaling.
     if freqs is not None:
@@ -273,6 +306,10 @@ def main(argv=None):
                       help="run rad-convert from PATH (set RADIANCE_HOME to the pack first)")
     ap.add_argument("--plugins", help="the pack's plugin directory (radiance_home), for --docker; "
                     "default: the directory above this script's, if it has architectures/")
+    ap.add_argument("--importer", choices=("auto", "always", "never"), default="auto",
+                    help="the pack's importer rule (*=ggx:src=FILE): auto adds it when a tensor's "
+                    "block type is one stock rad-convert does not import by itself (default); "
+                    "always adds it; never refuses such a file")
     ap.add_argument("--docker-opts", default="", help="extra docker run options (quoted)")
     ap.add_argument("--timeout", type=int, default=7200, help="seconds (docker), default 7200")
     ap.add_argument("--dry-run", action="store_true", help="print the command, run nothing")
@@ -285,18 +322,28 @@ def main(argv=None):
     def log(msg):
         print("gguf-exact-convert: " + msg, file=sys.stderr)
 
+    info = {}
     try:
-        sets = plan(a.gguf, a.tokenizer, a.allow_spm_as_bpe, log)
+        sets = plan(a.gguf, a.tokenizer, a.allow_spm_as_bpe, log, a.importer, info)
     except (GgufError, OSError, KeyError, ValueError) as e:
         log("refused: %s" % e)
         return 2
 
     gg = os.path.abspath(a.gguf)
+    # The rule's src is the file as rad-convert sees it. A rule's options are split at commas
+    # (core/format/recipe.cpp), so a path with one cannot be named.
+    seen_as = gg if a.local else "/in/" + os.path.basename(gg)
+    if info["ggx"] and "," in seen_as:
+        log("refused: the importer rule cannot name a path with a comma (%s); rename the file"
+            % seen_as)
+        return 2
     out = os.path.abspath(a.out)
     tok = os.path.abspath(a.tokenizer) if a.tokenizer else None
     tail = []
     for k, v in sets:
         tail += ["--set", "%s=%s" % (k, v)]
+    if info["ggx"]:
+        tail += ["--quant", "*=ggx:src=" + seen_as]
     tail += extra
     if a.local:
         cmd = ["rad-convert", gg] + (["--tokenizer", tok] if tok else []) + tail + ["-o", out]
@@ -313,6 +360,10 @@ def main(argv=None):
         log("refused: --plugins DIR (the pack's radiance_home, with architectures/gguf_exact.so)")
         return 2
     plugins = os.path.abspath(plugins)
+    if info["ggx"] and not os.path.isfile(os.path.join(plugins, "quantizers", "ggx_import.so")):
+        log("refused: %s has no quantizers/ggx_import.so (the pack's importer), which this file's "
+            "block types need: %s" % (plugins, ", ".join(info["ggx"])))
+        return 2
     name = "gguf-exact-convert-%d" % os.getpid()
     os.makedirs(os.path.dirname(out), exist_ok=True)
     cmd = ["timeout", "-k", "120", str(a.timeout), "docker", "run", "--rm", "--init",

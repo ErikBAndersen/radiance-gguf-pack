@@ -74,10 +74,15 @@
  * Q8_0, Q4_K, Q6_K, IQ2_XXS and Q5_1 (core/format/checkpoint.cpp, ggml_plane_encoding); this
  * plugin compiles in the series' K1 libquant (pack/vendor/libquant), whose pack_of rebuilds those
  * and K1's other types from their planes, so ggml_type_of names them all. What a file needs, then:
- * every linear and vocabulary edge in one of those five types (or bf16), norms f32. llama.cpp's
- * Q8_0, Q6_K and Q4_K_M files of models whose widths are multiples of 256 qualify; a type stock
- * rad-convert imports only through a recipe rule (q5_0, q5_K, q4_0, ...) is refused at declare,
- * naming the tensor and its type, never read as something else.
+ * every linear and vocabulary edge in a block type (or bf16), norms f32. llama.cpp's Q8_0, Q6_K
+ * and Q4_K_M files of models whose widths are multiples of 256 need nothing more. A type stock
+ * rad-convert imports only through a recipe rule (q5_0, q5_K, q4_0, q3_K, iq4_xs, ...) gets its
+ * planes from the pack's importer quantiser, the rule `* ggx src=FILE.gguf`
+ * (quant/ggx_import, which tools/gguf-exact-convert.py adds): the file's blocks unpacked into
+ * K1's planes, nothing quantised. Without that rule such a tensor is refused at declare, naming
+ * the tensor and the rule, never read as something else. The importer finds a weight's tensors by
+ * the names this plugin declares; quant/ggx_import/ggx_names.h states them and must follow any
+ * change to the names here (the probes' `probe.<tag>`, the fused and part names of rad_linear.h).
  *
  * A fused projection whose parts share a block type is read as one weight (the stock core joins
  * only those). A Q4_K_M-style mix of types inside q|k|v or gate|up (attn_v at q6_K beside q4_K q
@@ -167,7 +172,8 @@ static std::string enc_words(const RadEncoding& e) {
 /* Probe a checkpoint tensor through a name map entry of its own (stock inkling2 does the same).
  * RAD_OK with its encoding when the engine has a stored form for it; RAD_E_NOTFOUND when the file
  * does not hold it; any other status when the file holds it but rad-convert cannot plan it (a GGUF
- * type stock imports only through a recipe rule: rad-convert's plan names the type). */
+ * type stock imports only through a recipe rule, converted without the pack's `ggx` rule:
+ * rad-convert's plan names the type). */
 static int probe_tensor(RadBuilder* b, Names& nm, const char* tag, const char* ckpt,
                         RadEncoding* e) {
     const int mst = map_copy(b, nm.f("probe.%s", tag), ckpt);
@@ -322,8 +328,10 @@ static int check_linear(RadBuilder* b, Names& nm, bool from_file, const char* ta
     if (pst != RAD_OK || e.n_planes == 0) {
         fprintf(stderr, "radiance: gguf_exact: the %s has %s, but rad-convert has no stored form "
                         "for it (%s): a GGUF block type stock 2.13.0 imports only through a recipe "
-                        "rule, which an exact container cannot use; rad-convert's plan below names "
-                        "the type\n", from_file ? "file" : "container", ckpt,
+                        "rule. The pack's importer writes its blocks as they are: convert with "
+                        "--quant '*=ggx:src=FILE.gguf' (tools/gguf-exact-convert.py adds it); "
+                        "rad-convert's plan below names the type\n",
+                from_file ? "file" : "container", ckpt,
                 rad_strerror(pst != RAD_OK ? pst : RAD_E_UNSUPPORTED));
         return pst != RAD_OK ? pst : RAD_E_UNSUPPORTED;
     }
@@ -341,8 +349,9 @@ static int check_linear(RadBuilder* b, Names& nm, bool from_file, const char* ta
     else
         fprintf(stderr, "radiance: gguf_exact: %s is stored as %s, neither llama.cpp's blocks as "
                         "the file holds them nor bf16; an exact container keeps every linear as "
-                        "the file's blocks (a GGUF type stock rad-convert imports only through "
-                        "a recipe rule is not served by this release)\n",
+                        "the file's blocks (for a GGUF type stock rad-convert imports only "
+                        "through a recipe rule, that rule is the pack's importer: --quant "
+                        "'*=ggx:src=FILE.gguf')\n",
                 ckpt, enc_words(e).c_str());
     return RAD_E_DTYPE;
 }
