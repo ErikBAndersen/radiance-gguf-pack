@@ -18,6 +18,7 @@
 #
 # Plugins:
 #   architectures/gguf_exact.so  llama and qwen3 GGUFs served from their blocks (arch/gguf_exact)
+#   architectures/gguf_exact_qwen4.so  qwen4exp GGUFs (Qwen4-35B-A3B) served from their blocks
 #   kernels/ggx_r4d.so           the GGUF block ops on RDNA4 (gfx1201), the series' libr4d rows
 #   kernels/ggx_host.so          the GGUF block ops on the host for the block types stock cannot rebuild
 #   quantizers/ggx_import.so     `ggx`, the importer: a GGUF tensor's own blocks written as their planes
@@ -65,9 +66,10 @@ function(pack_bind_local tgt)
 endfunction()
 
 # The release name reaches each plugin through the one file that states its plugin info, so a new
-# name rebuilds four small units and not the device kernels.
+# name rebuilds five small units and not the device kernels.
 set_source_files_properties(
   ${PACK_SRC}/arch/gguf_exact/gguf_exact.cpp
+  ${PACK_SRC}/arch/gguf_exact_qwen4/gguf_exact_qwen4.cpp
   ${PACK_SRC}/kernels/ggx_host/ggx_rows.cpp
   ${PACK_SRC}/kernels/ggx_r4d/ggx_r4d_rows.cpp
   ${PACK_SRC}/quant/ggx_import/ggx_import.cpp
@@ -89,6 +91,15 @@ pack_bind_local(gguf_exact)
 # executable, so they stay undefined here; tools/check-symbols.sh checks each one against what the
 # stock binaries export (an ABI function stock lacks would fail the load, not this link).
 
+# ---------------------------------------------------------------- gguf_exact_qwen4 (architecture)
+# Stock's qwen4exp_fp8 plugin with the series' GGUF serving (arch/gguf_exact_qwen4), over the same
+# vendored rad_linear.h and the blocks the series changes (gdn_q, hc, moe_q, dflash2).
+rad_add_plugin(gguf_exact_qwen4 architectures
+  SOURCES ${PACK_SRC}/arch/gguf_exact_qwen4/gguf_exact_qwen4.cpp ${PACK_LQ_SOURCES}
+  INCLUDES ${PACK_SRC}/vendor/radiance ${PACK_LQ} ${RADIANCE_INCLUDE_DIR}/arch)
+target_compile_definitions(gguf_exact_qwen4 PRIVATE RAD_ARCH_HAVE_GGML=1)
+pack_bind_local(gguf_exact_qwen4)
+
 # ---------------------------------------------------------------- ggx_host (host kernels)
 # stock libref's GGUF block kernels (vendor/libref/ref_ggml.cpp, unchanged) over K1's libquant, as
 # rows for the types stock does not rebuild. libref's flags: -ffp-contract=off (each a*b + c rounds
@@ -97,7 +108,7 @@ set(PACK_REF ${PACK_SRC}/vendor/libref)
 rad_add_plugin(ggx_host kernels
   SOURCES ${PACK_SRC}/kernels/ggx_host/ggx_rows.cpp ${PACK_REF}/ref_ggml.cpp
           ${PACK_LQ_SOURCES} ${PACK_LQ}/lq_ggml_dequant.cpp
-  INCLUDES ${PACK_LQ} ${PACK_REF})
+  INCLUDES ${PACK_LQ} ${PACK_REF} ${PACK_SRC}/kernels/common)
 target_compile_definitions(ggx_host PRIVATE REF_HAVE_GGML=1)
 target_compile_options(ggx_host PRIVATE -ffp-contract=off)
 pack_bind_local(ggx_host)
@@ -132,7 +143,8 @@ endif()
 set(PACK_R4D ${PACK_SRC}/vendor/libr4d)
 # r4d_ggml_k1: the one-row Q4_K / Q6_K decode GEMV (31e55371), tried by r4d_ds41_ggml_mr's entry for
 # the calls its multi-row table does not take.
-set(PACK_R4D_UNITS r4d_ds41_ggml r4d_ggml_wmma r4d_ds41_ggml_mr r4d_ggml_k1)
+# r4d_ggml_q4kw: Q4_K at M <= 48 on the bf16 WMMA, tried first from a crossover M of the shape on.
+set(PACK_R4D_UNITS r4d_ds41_ggml r4d_ggml_wmma r4d_ds41_ggml_mr r4d_ggml_k1 r4d_ggml_q4kw)
 set(GGUF_PACK_HIP OFF)
 if(GGUF_PACK_BUILD_HIP)
   if(RAD_HIP_FOUND AND NOT (DEFINED RAD_WITH_HIP AND RAD_WITH_HIP STREQUAL "OFF"))
@@ -156,6 +168,7 @@ if(GGUF_PACK_HIP)
   foreach(u ${PACK_R4D_UNITS})
     list(APPEND PACK_R4D_HIP ${PACK_R4D}/${u}.hip)
   endforeach()
+  list(APPEND PACK_R4D_HIP ${PACK_SRC}/kernels/ggx_r4d/ggx_ops.hip)
   rad_add_plugin(ggx_r4d kernels
     SOURCES     ${PACK_SRC}/kernels/ggx_r4d/ggx_r4d_rows.cpp
                 ${PACK_SRC}/kernels/ggx_r4d/ggx_r4d_shapes.cpp
@@ -163,7 +176,7 @@ if(GGUF_PACK_HIP)
                 ${PACK_LQ_SOURCES} ${PACK_LQ}/lq_ggml_dequant.cpp
     HIP_SOURCES ${PACK_R4D_HIP}
     GPU_TARGETS ${PACK_GPU_TARGETS}
-    INCLUDES    ${PACK_R4D} ${PACK_LQ})
+    INCLUDES    ${PACK_R4D} ${PACK_LQ} ${PACK_SRC}/kernels/common)
   target_compile_definitions(ggx_r4d PRIVATE R4D_HAVE_GGML=1)
   set_target_properties(ggx_r4d PROPERTIES HIP_STANDARD 17 HIP_STANDARD_REQUIRED ON)
   pack_bind_local(ggx_r4d)

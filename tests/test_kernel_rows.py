@@ -11,7 +11,8 @@ import os
 import subprocess
 import sys
 
-OPS = {"gemm_nt_ggml", "moe_gemm_ggml", "logits_gemm_ggml", "embed_lookup_ggml"}
+OPS = {"gemm_nt_ggml", "moe_gemm_ggml", "logits_gemm_ggml", "embed_lookup_ggml", "embed_lookup_planes",
+       "unit_transpose"}
 
 
 class PluginInfo(ctypes.Structure):
@@ -53,8 +54,11 @@ def chain_child(path):
         print(n, lib.rad_kernel_chain(i))
 
 
-def chains(path, env_val):
+def chains(path, env_val, ggml=None):
     env = dict(os.environ)
+    env.pop("RADIANCE_GGML_CHAIN", None)
+    if ggml is not None:
+        env["RADIANCE_GGML_CHAIN"] = ggml
     env.pop("RADIANCE_DS41_CHAIN", None)
     env.pop("RADIANCE_R4D_CHAIN_SKIP", None)
     if env_val is not None:
@@ -91,19 +95,21 @@ def main():
         check({r[1] for r in rs} <= OPS, "%s: ops %s" % (base, sorted({r[1] for r in rs})))
         if name == "ggx_r4d":
             check(info.build_target.decode() == "gfx1201", "ggx_r4d: build target gfx1201")
-            check(len(rs) == 14 and {r[1] for r in rs} == OPS,
-                  "ggx_r4d: the 14 rows of the GGUF block family over the four ops")
+            check(len(rs) == 16 and {r[1] for r in rs} == OPS,
+                  "ggx_r4d: the 14 rows of the GGUF block family, the packed-code gather and unit_transpose")
             check(all(r[2] == 0 for r in rs), "ggx_r4d: every row on the device")
             off, on = chains(path, None), chains(path, "1")
-            emb = [n for n in names if "embed_lookup" in n]
+            emb = [n for n in names if "embed_lookup_ggml" in n]
             gemv = [n for n in names if n.endswith("_gemv")]
             tiled = [n for n in names if n.endswith("_tiled")]
             check(len(emb) == 2 and all(off[n] == 2 and on[n] == 2 for n in emb),
                   "ggx_r4d: the embedding rows chain always")
             check(len(gemv) == 6 and all(off[n] == 0 for n in gemv) and all(on[n] == 2 for n in gemv),
                   "ggx_r4d: the decode GEMVs chain only at RADIANCE_DS41_CHAIN=1")
-            check(len(tiled) == 6 and all(off[n] == 0 and on[n] == 0 for n in tiled),
-                  "ggx_r4d: the tiled rows never chain")
+            both = chains(path, None, "1")
+            check(len(tiled) == 6 and all(off[n] == 0 and on[n] == 0 and both[n] == 2 for n in tiled) and
+                  all(both[n] == 2 for n in gemv + emb),
+                  "ggx_r4d: the tiled rows chain only at RADIANCE_GGML_CHAIN=1, which chains the GEMVs too")
         if name == "ggx_host":
             check(all(r[2] == 1 for r in rs), "ggx_host: every row on the host")
     print("%d failed" % len(fails))

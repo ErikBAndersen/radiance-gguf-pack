@@ -240,6 +240,81 @@ class Plan(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("comma", err)
 
+    # ---- qwen4exp and splits
+    def qwen4(self, table_here=True, **more):
+        """A two-part qwen4exp split: the model, then (with table_here) the n-gram table."""
+        first = os.path.join(self.dir.name, "q-00001-of-00002.gguf")
+        kv = llama_kvs(**{"general.architecture": "qwen4exp", "qwen4exp.nextn_predict_layers": 1,
+                          "split.no": 0, "split.count": 2, "split.tensors.count": 3, **more})
+        write_gguf(first, kv, [QK, ("blk.1.ple_conv1d.weight", [4, 8], 1, b"\0" * 64)])
+        table = [("per_layer_token_embd.weight", [32, 4], 8, bytes(range(136)))]
+        name = "q-00002-of-00002.gguf" if table_here else "engram.gguf_file"
+        other = os.path.join(self.dir.name, name)
+        # a table's own file as published: a part of some other split
+        write_gguf(other, {"split.no": 1 if table_here else 4, "split.count": 2 if table_here else 5,
+                           "split.tensors.count": 3 if table_here else 1239}, table)
+        return first, other
+
+    def test_qwen4_a_split_is_planned_whole(self):
+        first, _ = self.qwen4()
+        info = {}
+        sets = dict(gec.plan(first, log=self.log.append, info=info))
+        self.assertEqual(sets["mtp_num_hidden_layers"], "1")
+        self.assertEqual(info["max_ctx"], "262144")
+        self.assertEqual(info["ggx"], ["q4_K", "q8_0"])
+        self.assertEqual(len(info["parts"]), 2)
+        self.assertIn("blk.*.ssm_ab.weight=cast:dtype=bf16", info["casts"])
+        self.assertNotIn("mtp_num_hidden_layers", dict(gec.plan(first, log=self.log.append, mtp=False)))
+        rc, cmd, _ = self.run_main([first, "-o", os.path.join(self.dir.name, "o.rad"), "--local", "--dry-run"])
+        self.assertEqual(rc, 0)
+        self.assertLess(cmd.index("*_hc_down.weight=cast"), cmd.index("*=ggx:src="))   # the first match wins
+        self.assertIn("--max-ctx 262144", cmd)
+        rc, cmd, _ = self.run_main([first, "-o", "o.rad", "--local", "--dry-run", "--", "--max-ctx", "8192"])
+        self.assertNotIn("262144", cmd)
+
+    def test_qwen4_what_is_missing_is_named(self):
+        first, table = self.qwen4(table_here=False)
+        with self.assertRaisesRegex(gec.GgufError, "part 2 of 2 is missing.*--table"):
+            gec.plan(first, log=self.log.append)
+        with self.assertRaisesRegex(gec.GgufError, "name the first part"):
+            gec.split_parts(os.path.join(self.dir.name, "q-00002-of-00002.gguf"), {"split.count": 2})
+        info = {}
+        gec.plan(first, log=self.log.append, info=info, table=table)
+        self.assertTrue(info["table"].endswith("q-00002-of-00002.gguf"))
+        write_gguf(self.path, llama_kvs(**{"general.architecture": "qwen4exp"}), [QK])
+        with self.assertRaisesRegex(gec.GgufError, "no per_layer_token_embd.weight"):
+            gec.plan(self.path, log=self.log.append)
+        write_gguf(self.path, llama_kvs(), [QK])
+        with self.assertRaisesRegex(gec.GgufError, "--table"):
+            gec.plan(self.path, log=self.log.append, table=table)
+
+    def test_qwen4_the_table_becomes_the_last_part(self):
+        """--local with a stand-in rad-convert: what it finds beside the first part, and that the copy is
+        gone afterwards."""
+        first, table = self.qwen4(table_here=False)
+        out = os.path.join(self.dir.name, "o.rad")
+        bind = os.path.join(self.dir.name, "bin")
+        os.makedirs(bind)
+        fake = os.path.join(bind, "rad-convert")
+        with open(fake, "w") as f:
+            f.write("#!/bin/sh\ncp \"$(dirname \"$1\")/q-00002-of-00002.gguf\" '%s'\n" % out)
+        os.chmod(fake, 0o755)
+        path = os.environ["PATH"]
+        os.environ["PATH"] = bind + os.pathsep + path
+        try:
+            rc, _, _ = self.run_main([first, "-o", out, "--local", "--table", table])
+        finally:
+            os.environ["PATH"] = path
+        self.assertEqual(rc, 0)
+        kv, tensors, data, _ = gec.read_gguf(out)
+        self.assertEqual((kv["split.no"], kv["split.count"], kv["split.tensors.count"]), (1, 2, 3))
+        self.assertEqual([t[0] for t in tensors], ["per_layer_token_embd.weight"])
+        with open(out, "rb") as f:
+            f.seek(data)
+            self.assertEqual(f.read(136), bytes(range(136)))
+        self.assertFalse(os.path.exists(out + ".parts"))
+        self.assertEqual(gec.read_gguf(table)[0]["split.no"], 4)     # the source is as it was
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

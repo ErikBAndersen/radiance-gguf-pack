@@ -20,6 +20,8 @@
 #            builds use]
 #   JOBS     parallel compile jobs                     [8]
 #   DOCKER_OPTS  extra `docker run` options (e.g. --cpuset-cpus 20-39,60-79)
+#   CMAKE_ARGS   extra cmake options (e.g. -DGGUF_PACK_RADIANCE_SRC=/rsrc with a source tree mounted
+#            there by DOCKER_OPTS: the graph lint tests)
 #   TIMEOUT  seconds before the build container is stopped [3600]
 set -u
 B=${1:?usage: build.sh BUILD_DIR}
@@ -50,7 +52,7 @@ timeout -k 120 "$TIMEOUT" docker run --rm --init --name "$NAME" --network none $
 export ROCM_PATH=/opt/rocm HIP_PATH=/opt/rocm
 rc=0
 cmake -S /src -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/sdk \
-  -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 > /build/configure.log 2>&1 || rc=\$?
+  -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 ${CMAKE_ARGS:-} > /build/configure.log 2>&1 || rc=\$?
 [ \$rc = 0 ] && { cmake --build /build -j $JOBS > /build/build.log 2>&1 || rc=\$?; }
 echo \"build rc=\$rc\" > /build/build.rc
 if [ \$rc = 0 ]; then ctest --test-dir /build -L host --output-on-failure > /build/ctest.log 2>&1; echo \"ctest rc=\$?\" >> /build/build.rc; fi"
