@@ -67,7 +67,8 @@ if(GGUF_PACK_RADIANCE_SRC)
   add_executable(qwen4_graph_test ${PACK_SRC}/tests/graph/qwen4_graph_test.cpp
                  ${PACK_LQ_SOURCES} ${PACK_LQ}/lq_ggml_dequant.cpp)
   target_include_directories(qwen4_graph_test PRIVATE ${PACK_SRC}/vendor/radiance ${PACK_LQ}
-    ${PACK_SRC}/arch/gguf_exact_qwen4 ${GGUF_PACK_RADIANCE_SRC}/tests ${GGUF_PACK_RADIANCE_SRC}/core)
+    ${PACK_SRC}/arch/gguf_exact_qwen4 ${GGUF_PACK_RADIANCE_SRC}/tests ${GGUF_PACK_RADIANCE_SRC}/core
+    ${RADIANCE_INCLUDE_DIR}/arch)
   target_compile_definitions(qwen4_graph_test PRIVATE RAD_ARCH_HAVE_GGML=1)
   target_link_libraries(qwen4_graph_test PRIVATE radiance::abi ${CMAKE_DL_LIBS} pthread)
   # the fake engine reads the op schemas and rows of the stock plugins under RADIANCE_HOME
