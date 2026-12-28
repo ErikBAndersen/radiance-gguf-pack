@@ -685,6 +685,10 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
 
     std::string tl;
     for (const std::string& t : types) tl += (tl.empty() ? "" : " ") + t;
+    rad_note(b, "NOTE: this serves a GGUF's own blocks. It is meant for comparing engines on one file "
+                "and for models that have no native container yet, and it is slower: Mistral-7B "
+                "decodes 115 tok/s this way and 141 from a native 4-bit container (one R9700). For "
+                "everyday use, convert the model's BF16 release with rad-convert and a recipe.");
     rad_note(b, "gguf_exact (out-of-tree pack): %s from a llama.cpp GGUF, rank %d/%d: %lld "
                 "full-attention layers, n_head=%lld n_head_kv=%lld head_dim=%lld, %s, %s rotary "
                 "over the whole head at theta %g%s, n_ff=%lld, vocab=[%lld,%lld)",
