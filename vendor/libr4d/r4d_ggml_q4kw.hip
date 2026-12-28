@@ -63,7 +63,11 @@
 
 namespace {
 typedef float kw_v8f __attribute__((ext_vector_type(8)));
+#if defined(RAD_HIP_STRICT_BUILTINS)   // the builtin names its bf16 operands short
+typedef short kw_v8bf __attribute__((ext_vector_type(8)));
+#else
 typedef __bf16 kw_v8bf __attribute__((ext_vector_type(8)));
+#endif
 typedef unsigned kw_u4 __attribute__((ext_vector_type(4)));
 constexpr int kKwWaves = 8, kKwNT = 2, kKwBB = 144, kKwMaxM = 48;
 

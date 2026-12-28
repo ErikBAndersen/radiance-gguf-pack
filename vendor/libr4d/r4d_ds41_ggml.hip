@@ -2634,7 +2634,11 @@ __device__ __forceinline__ void md_tail4(const uint8_t* wb, long long w_ld, int 
  * Tables in LDS: IQ1_S 2048 x 8 bf16 (32 KiB); IQ2_XXS 256 x 8 bf16, then 128 sign masks (by the
  * seven stored sign bits, the eighth their parity: the xor of the eight signs as four bf16 pairs). */
 constexpr int kMddTab1 = 2048 * 16, kMddTab2 = 256 * 16 + 128 * 16;
+#if defined(RAD_HIP_STRICT_BUILTINS)   // the builtin names its bf16 operands short
+typedef short gg_bf16x2 __attribute__((ext_vector_type(2)));
+#else
 typedef __bf16 gg_bf16x2 __attribute__((ext_vector_type(2)));
+#endif
 
 __device__ __forceinline__ float mdd_dot2(uint32_t a, uint32_t b, float c) {
     return __builtin_amdgcn_fdot2_f32_bf16(__builtin_bit_cast(gg_bf16x2, a), __builtin_bit_cast(gg_bf16x2, b), c,
@@ -3612,7 +3616,11 @@ constexpr int kWmS = 128;            /* values a slab */
 constexpr int kWmXP = kWmS + 8;      /* bf16 a staged activation row: 272 bytes, rows 4 banks apart */
 constexpr int kWmBN = 256;           /* weight rows a block: 8 waves x 2 tiles of 16 */
 
+#if defined(RAD_HIP_STRICT_BUILTINS)   // the builtin names its bf16 operands short
+typedef short gg_v8bf __attribute__((ext_vector_type(8)));
+#else
 typedef __bf16 gg_v8bf __attribute__((ext_vector_type(8)));
+#endif
 typedef float gg_v8f __attribute__((ext_vector_type(8)));
 
 __device__ __forceinline__ gg_v8f gg_wmma(r4d_u32x4 a, r4d_u32x4 b, gg_v8f c) {
@@ -4562,11 +4570,13 @@ __global__ __launch_bounds__(256) void gg_wm_kernel(GgTiledArgs A) {
     /* Weight rows prefetched into L2 three slabs ahead (s_prefetch_data, no VGPRs): every second
      * slab each wave touches its 32 rows' bytes of slabs s + 3, s + 4 (PFL + 1 lines of 128 B), so
      * the register loads a slab ahead hit L2 instead of waiting out DRAM. */
-    const uint8_t* prow = gg_sptr(wb + (long long)(n0 + __builtin_amdgcn_readfirstlane(wave) * 32) * A.w_ld);
+    const int pr0 = min(n0 + __builtin_amdgcn_readfirstlane(wave) * 32, A.N - 1);
+    const uint8_t* prow = gg_sptr(wb + (long long)pr0 * A.w_ld);
     const int prmax = __builtin_amdgcn_readfirstlane(A.N - 1 - (n0 + wave * 32));   /* rows past N: the last */
     const long long psb = A.w_ld / S;                                             /* bytes a slab a row */
     const int pfl = (int)min(31LL, (2 * psb + 127) / 128);
     auto prefetch = [&](int s) {
+        if (prmax < 0) return;
         const uint8_t* p = prow + (long long)min(s + 3, S - 1) * psb;
 #pragma unroll 1
         for (int i = 0; i < 32; ++i) {

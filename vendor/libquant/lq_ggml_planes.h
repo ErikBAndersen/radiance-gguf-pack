@@ -26,6 +26,7 @@ struct PlaneKind {
     int64_t     block;         /* values one block covers */
     size_t      block_bytes;   /* bytes one block occupies */
     UnpackFn    unpack;
+    const char* tag;           /* permanent static layout tag "ggml_<name>" */
 };
 
 /* The type with GGUF tensor-type number `type`, or null when it has no planes here (F32, F16 and
