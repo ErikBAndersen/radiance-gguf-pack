@@ -1,14 +1,14 @@
 # radiance-gguf-pack: run a llama.cpp GGUF as it is on stock Radiance
 
-> DRAFT, unreleased: 2.13.0-r0.1.0 (for Radiance 2.13.0, plugin ABI 53, the pack's release 0.1.0).
-> **On a card, only Qwen4-35B-A3B has been measured on 2.13.0** (2026-12-23). The Mistral-7B and
-> Llama-3.2-1B figures below are from Radiance 2.10.1 with release 2.10.1-r0.1.0; on 2.13.0 those two
-> files have been converted and checked on the host, not served. The plugins were built against a source
-> build of the unmodified 2.13.0 tree, and the card run used that build too; neither has been
-> repeated with the official image `stilldeadcode/radiance:2.13.0`.
+> DRAFT, unreleased: 2.14.0-r0.1.0 (for Radiance 2.14.0, plugin ABI 54, the pack's release 0.1.0).
+> **Nothing has been measured on a card with this release.** On the host, Llama-3.2-1B and Mistral-7B Q4_K_M
+> have been converted, and every block weight has the GGUF's bytes. The card results below are the pack's own
+> on Radiance 2.13.0 and 2.10.1. For llama files this release reads the rows of two matrices in another order
+> than those did, so its output is not bit-equal to theirs; on the CPU backend it is as close to an f32
+> computation of the same weights (CHANGELOG.md).
 
 These are plugins for **unmodified stock [Radiance](https://codeberg.org/StillDeadcode/radiance)
-2.13.0** (`stilldeadcode/radiance:2.13.0`, plugin ABI 53) on an AMD RDNA4 card (gfx1201). You mount
+2.14.0** (`stilldeadcode/radiance:2.14.0`, plugin ABI 54) on an AMD RDNA4 card (gfx1201). You mount
 a directory into the stock image; the image itself is not changed, and this is not a fork of the
 engine.
 
@@ -41,7 +41,11 @@ cases.
 Decode is greedy, 256 tokens, one request at a time. Each server is started fresh and its first
 request is discarded; arms alternate. Two values are two servers.
 
-### On Radiance 2.13.0
+### On Radiance 2.14.0
+
+Not measured yet.
+
+### On Radiance 2.13.0, with the pack's 2.13.0 draft (plugin ABI 53)
 
 **Qwen4-35B-A3B UD-Q4_K_XL** (unsloth's split GGUF, sha256 `df7f699d...9421e6`, with the n-gram table's
 own GGUF, `0d6fdae2...4e31ec`)
@@ -165,7 +169,7 @@ are to be published the same way with this release.
 Reproduce one row (the stock image, this pack, one card):
 
 ```sh
-P=radiance-gguf-pack-2.13.0-r0.1.0-gfx1201
+P=radiance-gguf-pack-2.14.0-r0.1.0-gfx1201
 python3 $P/tools/gguf-exact-convert.py --plugins $P \
     --tokenizer /srv/models/Mistral-7B-Instruct-v0.3/tokenizer.json \
     /srv/models/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf -o /srv/models/mistral-7b-q4_k_m.exact.rad
@@ -179,8 +183,8 @@ from: [Codeberg](https://codeberg.org/ErikBAndersen/radiance-gguf-pack/releases)
 [GitHub mirror](https://github.com/ErikBAndersen/radiance-gguf-pack/releases).
 
 ```sh
-sha256sum -c radiance-gguf-pack-2.13.0-r0.1.0-gfx1201.tar.xz.sha256
-tar xf radiance-gguf-pack-2.13.0-r0.1.0-gfx1201.tar.xz
+sha256sum -c radiance-gguf-pack-2.14.0-r0.1.0-gfx1201.tar.xz.sha256
+tar xf radiance-gguf-pack-2.14.0-r0.1.0-gfx1201.tar.xz
 ```
 
 The extracted directory is a plugin directory. Put it ahead of the image's own:
@@ -190,12 +194,12 @@ server:
   radiance-home: /plugins:/opt/radiance/share/radiance
 ```
 
-and mount it at `/plugins` (`-v $PWD/radiance-gguf-pack-2.13.0-r0.1.0-gfx1201:/plugins:ro`).
+and mount it at `/plugins` (`-v $PWD/radiance-gguf-pack-2.14.0-r0.1.0-gfx1201:/plugins:ro`).
 `examples/serve-docker.sh` does both. `rad-info --plugins` in the same container lists
 `gguf_exact`, `gguf_exact_qwen4`, `ggx_r4d`, `ggx_host` and `ggx_import`.
 
-Release names give the Radiance release first, then the pack's own version: 2.13.0-r0.1.0 is
-release 0.1.0 of the pack, for Radiance 2.13.0 (plugin ABI 53). It is built for that release only;
+Release names give the Radiance release first, then the pack's own version: 2.14.0-r0.1.0 is
+release 0.1.0 of the pack, for Radiance 2.14.0 (plugin ABI 54). It is built for that release only;
 for Radiance 2.10.1 (ABI 51) use release 2.10.1-r0.1.0.
 
 ## Serve
@@ -217,23 +221,23 @@ stock `rad-convert` does not take from the file:
 
 - `--set quantization_config.quant_method=gguf_exact`: the stamp this pack's architecture claims.
   Containers without the stamp go to stock's plugins as before.
-- Llama 3's rotary scaling, which llama.cpp stores as the tensor `rope_freqs.weight`. The wrapper
-  recovers the parameters and recomputes every entry within 1e-5; any other tensor is refused.
-- The file's sampling defaults (`general.sampling.*`), mapped to Radiance's `generation.*`.
 - Files from `llama-quantize` or `gguf-split` of 15 December 2026 or later (llama.cpp 70c67e1cf) state
-  four dimensions for every tensor, a vector as `[n, 1, 1, 1]`, and stock 2.13.0 refuses those shapes.
+  four dimensions for every tensor, a vector as `[n, 1, 1, 1]`, and stock 2.14.0 refuses those shapes.
   The wrapper converts a copy that states each tensor's own dimensions. The copy lies beside the
   container while the conversion runs, so it needs the file's size in free space there.
-- The block types. Stock `rad-convert` writes q8_0, q4_K, q6_K, q5_1 and iq2_xxs tensors as their
+- The block types. Stock `rad-convert` writes q8_0, q4_K, q5_K, q6_K, q5_1 and iq2_xxs tensors as their
   planes by itself. For a file with any other block type the pack's importer handles, the wrapper
   adds the recipe rule `--quant '*=ggx:src=FILE.gguf'` (see "The importer" below). Tensors of a
   type neither can take are refused by name.
-- SentencePiece vocabularies without merges (Mistral v0.3, for one). The wrapper asks for the model's
-  `tokenizer.json`, or for `--allow-spm-as-bpe`. It was written when stock Radiance read such a
-  vocabulary with no merges and tokenised it wrongly, and its messages still say so. Since 2.12.0 stock
-  derives the merges from the pieces' scores
-  ([#1559](https://codeberg.org/StillDeadcode/radiance/pulls/1559)), also under `--allow-spm-as-bpe`
-  [8]. The `tokenizer.json` stays the advice here until the two have been compared through the pack.
+- SentencePiece vocabularies without merges (Mistral v0.3, for one). Stock derives the merges from the
+  pieces' scores ([#1559](https://codeberg.org/StillDeadcode/radiance/pulls/1559)), so the wrapper
+  converts such a file and says so. On 2.13.0, 16 of 16 test prompts gave
+  llama.cpp's token ids on Mistral v0.3 [9]. `--tokenizer` takes the model's `tokenizer.json` instead. A vocabulary with neither
+  merges nor scores is refused unless you give one or say `--allow-spm-as-bpe`.
+
+What stock reads from the file by itself since 2.14.0, and the wrapper no longer sets: Llama 3's rotary
+scaling (the tensor `rope_freqs.weight`), the sampling defaults (`general.sampling.*`; it names those it
+has no setting for) and Qwen4's MTP block.
 
 It runs `rad-convert` in the stock image (`--docker`, the default) or from your PATH (`--local`).
 
@@ -256,16 +260,16 @@ as a check: each row is compared with the pack's own dequantisation of the block
 and a weight whose rows differ is refused by name. It is the pattern
 [radiance-ktq](https://codeberg.org/keptn42/radiance-ktq)'s `ktqi` uses for its own format.
 
-- **Types it writes (19):** q4_0 q4_1 q5_0 q5_1 q8_0 q2_K q3_K q4_K q5_K q6_K iq4_nl iq4_xs
-  iq2_xxs iq2_xs iq2_s iq3_xxs iq3_s iq1_s iq1_m. For the five stock imports by itself it writes
+- **Types it writes (21):** q4_0 q4_1 q5_0 q5_1 q8_0 q2_K q3_K q4_K q5_K q6_K iq4_nl iq4_xs
+  iq2_xxs iq2_xs iq2_s iq3_xxs iq3_s iq1_s iq1_m q1_0 q2_0. For the six stock imports by itself it writes
   the same planes stock does (the host tests compare the two containers plane for plane).
-- **Not covered:** q1_0, q2_0, tq1_0, tq2_0, mxfp4, nvfp4. Stock `rad-convert` 2.13.0 has no
-  dequantiser for them, and it reads a weight's values before it calls any quantiser, so no plugin
-  is reached; these need a change in Radiance's converter. Upstream has accepted that change for q1_0,
-  tq1_0, tq2_0 and mxfp4 ([#1744](https://codeberg.org/StillDeadcode/radiance/pulls/1744)) and q2_0
-  ([#1747](https://codeberg.org/StillDeadcode/radiance/pulls/1747)); no release has it yet, and the
-  importer does not take these types yet. f16 matrices are not block-coded and
-  are not the importer's.
+- **Not covered:** tq1_0, tq2_0, mxfp4 and nvfp4, for which the pack has no planes and no kernel. Stock
+  2.14.0 decodes the first three
+  ([#1744](https://codeberg.org/StillDeadcode/radiance/pulls/1744)), so a recipe can re-quantise them for
+  stock's own plugins. f16 matrices are not block-coded and are not the importer's. Prism's Ternary
+  Bonsai 2 and 2.5 files hold q2_0 blocks in a rotated basis, and stock serves those as stored since 2.14.0
+  ([#1747](https://codeberg.org/StillDeadcode/radiance/pulls/1747)); the pack refuses any file with
+  `prism.hadamard.*` keys.
 - **Splits.** Name the first part; the importer opens the others beside it. A later part is refused
   by name. A path with a comma cannot be written in a rule.
 - **Float tensors** (norms, an f32 or bf16 matrix) are declined, and `rad-convert` keeps them as
@@ -275,12 +279,12 @@ and a weight whose rows differ is refused by name. It is the pattern
 - Conversion through the rule is slower than stock's own import: `rad-convert` dequantises every
   row first.
 - **What has been served on a card:** the Qwen4 container of [6], whose q4_K, q5_K, q6_K, q8_0 and
-  iq4_nl blocks the importer wrote. The other 14 types were tested on the host only (synthetic files
+  iq4_nl blocks the importer wrote. The other 16 types were tested on the host only (synthetic files
   of every type; see CHANGELOG for what was run).
 
 ## Qwen4 (`qwen4exp`) files
 
-New in this release: `gguf_exact_qwen4` is stock's `qwen4exp_fp8`
+`gguf_exact_qwen4` is stock's `qwen4exp_fp8`
 plugin with the reading of a GGUF's own blocks added. It claims `qwen4exp` containers stamped
 `gguf_exact`; every other Qwen4 container still goes to stock's plugin.
 
@@ -316,14 +320,16 @@ fork's, bit for bit [6]. Qwen3.8-Flash-Next has the same architecture but has no
 
 ## Limits
 
-- **Block types:** q8_0, q4_K, q6_K, q5_1 and iq2_xxs are imported by stock `rad-convert` 2.13.0
-  itself; q4_0, q4_1, q5_0, q2_K, q3_K, q5_K, iq4_nl, iq4_xs, iq2_xs, iq2_s, iq3_xxs, iq3_s, iq1_s
-  and iq1_m go through the pack's importer rule (new in this release; served on a card so far: q5_K and iq4_nl). f32 and bf16
-  tensors are kept. q1_0, q2_0, tq1_0, tq2_0, mxfp4 and f16 matrices are refused by tensor name:
-  the card kernels read q1_0 and q2_0, but stock's converter cannot read those files.
+- **Block types:** q8_0, q4_K, q5_K, q6_K, q5_1 and iq2_xxs are imported by stock `rad-convert` 2.14.0
+  itself; q4_0, q4_1, q5_0, q2_K, q3_K, iq4_nl, iq4_xs, iq2_xs, iq2_s, iq3_xxs, iq3_s, iq1_s, iq1_m,
+  q1_0 and q2_0 go through the pack's importer rule (served on a card so far: iq4_nl). f32 and bf16
+  tensors are kept. tq1_0, tq2_0, mxfp4 and f16 matrices are refused by tensor name.
 - **Architectures:** llama.cpp's `llama` (Llama 3.x, Mistral), `qwen3` (dense) and `qwen4exp`
-  (Qwen4-35B-A3B and its fine-tunes, Qwen3.8-Flash-Next). `qwen35` and `glm5-next` files need a
-  reader in Radiance's converter first.
+  (Qwen4-35B-A3B and its fine-tunes, Qwen3.8-Flash-Next). Not `qwen35` or `gemma3`: stock's reader
+  takes those files, and the pack has no plugin for them.
+- **What stock's llama reader refuses** the pack cannot serve: a bias, and q, k and v fused in one tensor.
+  A `llama` file that states a sliding window is refused by name: llama.cpp ignores that key and its converter
+  writes none but 0, and stock 2.14.0 reads such a file as another architecture. Set the key to 0 in a copy.
 - **Nothing is cast** for `llama` and `qwen3`: every weight is served as the file stores it. The convert log shows the
   plan (`exact as the file holds them`, `cast`). A tensor that cannot be served as stored is
   refused, not silently converted.
@@ -343,7 +349,7 @@ fork's, bit for bit [6]. Qwen3.8-Flash-Next has the same architecture but has no
 ## Build from source
 
 ```sh
-tools/build.sh build              # extracts the SDK from stilldeadcode/radiance:2.13.0, builds
+tools/build.sh build              # extracts the SDK from stilldeadcode/radiance:2.14.0, builds
                                   # in a ROCm image (BUILDER=...), runs ctest -L host
 tools/package-release.sh build dist
 ```

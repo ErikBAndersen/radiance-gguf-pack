@@ -1,6 +1,64 @@
 # Changelog
 
-## 2.13.0-r0.1.0 (DRAFT, unreleased)
+## 2.14.0-r0.1.0 (DRAFT, unreleased)
+
+The pack ported from Radiance 2.13.0 to Radiance 2.14.0 (commit 9de96b5f, plugin ABI 54). The 2.13.0 draft
+below was never released, so this entry follows from 2.10.1-r0.1.0 through it. **Nothing here was measured
+on a card.** It was built and its host tests run against an SDK installed from a source build of the unmodified
+2.14.0 tree (gfx1201), on the CPU only. Llama-3.2-1B and Mistral-7B Q4_K_M were converted by its `rad-convert`
+with the pack, and all 82 and 162 block weights hold the GGUF's bytes. A build against the stock image's SDK
+(`tools/build.sh`) is the one to release.
+
+### Changed
+
+- **Llama files under the release's names.** Stock's reader since 2.14.0
+  ([#1746](https://codeberg.org/StillDeadcode/radiance/pulls/1746)) presents a llama GGUF as the release it
+  was converted from: that release's tensor names, and the rows of `attn_q` and `attn_k` back in its rotary
+  order (llama.cpp's converter interleaves each head's two halves). `gguf_exact` asks for those names and
+  rotates the pairs `j` and `j + head_dim / 2` where it paired neighbours before; `ggx` picks the same rows
+  out of the file. Every block is still the file's own, a whole row of q or k has moved. The attention's
+  sums run in another order, and with bf16 activations that changes the rounding of everything after them, so the
+  output is not bit-equal to the 2.13.0 draft's. It is as exact: against the same graph computed in f32 from the file's
+  weights (4 short texts, CPU backend), the mean KL is 0.00087 (2.13.0 draft) and 0.00083 (this one) on SmolLM2-135M
+  Q4_K_M, 0.00018 and 0.00019 on Llama-3.2-1B Q4_K_M. A qwen3 file gives the same output bit for bit.
+- **Containers of earlier versions of the pack still serve.** A llama container written from now on names its
+  token table `model.embed_tokens.weight`; one that holds `token_embd.weight` has the file's row order, and
+  is served with the rotary it was written for. Containers of the 2.13.0 draft gave the same output on this version
+  (SmolLM2-135M and Llama-3.2-1B, CPU backend).
+- A llama GGUF that states a sliding window shorter than its context is refused by name. Stock 2.14.0 calls it
+  `mistral` and leaves it in llama.cpp's names and row order. The 2.13.0 draft served it over all positions, as llama.cpp
+  does; with the key set to 0 in a copy of the file the pack still does.
+- `gguf_exact_qwen4` rebased on 2.14.0's `qwen4exp_fp8`.
+- `ggx` writes q1_0 and q2_0 too (21 block types): stock's converter decodes them since 2.14.0
+  ([#1744](https://codeberg.org/StillDeadcode/radiance/pulls/1744),
+  [#1747](https://codeberg.org/StillDeadcode/radiance/pulls/1747)).
+- `gguf_exact` refuses a file with `prism.hadamard.*` keys; its weights are stored in a rotated basis.
+- Plugin ABI 54; the version strings and the default image say 2.14.0. The vendored copies are taken from 2.14.0 or merged with it
+  (`radiance-target.json`, file by file). From its GGUF kernels two changes are taken: no prefetch past a weight's last row, and the operand types that newer HIP compilers ask for (`RAD_HIP_STRICT_BUILTINS`).
+  Its other changes to them (Q4_K and Q5_1, which the pack had, and how many work groups a launch gets) are left out: the pack's kernels are the measured ones.
+
+### Removed, because stock 2.14.0 does it
+
+- From `tools/gguf-exact-convert.py`: Llama 3's rotary scaling recovered from `rope_freqs.weight`, the mapping
+  of `general.sampling.*`, the MTP block's count, and the refusal of a SentencePiece vocabulary whose scores give the merges.
+  On Llama-3.2-1B the rotary keys come out the same; the sampling defaults are the same numbers, printed with six
+  digits (`0.95`) where the script wrote the file's f32 (`0.949999988079071`).
+- From `gguf_exact`, for llama files: the questions about biases, a fused `attn_qkv` and
+  `rope_freqs.weight`. Stock's reader refuses the first two and reads the third. **Llama files with a fused
+  `attn_qkv` were served before and are refused now.**
+- From `gguf_exact_qwen4`: the MTP block's fused `eh_proj` and `hc_*_down_inject`, which stock's reader now cuts
+  itself.
+- From `ggx`: its list of the types stock can decode; that is now every type the pack has planes for.
+
+### Not changed, but relevant
+
+- Stock 2.14.0 still refuses files that state four dimensions for every tensor (llama.cpp since 15 December
+  2026), so the wrapper still converts a copy.
+- Stock's kernel libraries serve q4_K and q5_1 since 2.14.0. The pack's rows for both stay: they come first and keep the
+  output what it was.
+- Stock `rad-convert` imports q5_K without a recipe since 2.14.0, beside q8_0, q4_K, q6_K, q5_1 and iq2_xxs.
+
+## 2.13.0-r0.1.0 (draft, never released)
 
 The pack ported from Radiance 2.12.1 to Radiance 2.13.0 (commit fdf733d9, plugin ABI 53), and Qwen4
 GGUFs added. The 2.11.0 and 2.12.1 ports below were never released, so
