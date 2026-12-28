@@ -25,17 +25,25 @@ over the 2.12.0 release image, against the fork build the pack's code comes from
   the fork's container in all 21,815 weights both name (six names differ: the MTP block's down and
   inject matrices are fused in one container and apart in the other).
 
+Mistral-7B-Instruct-v0.3 and Llama-3.2-1B-Instruct Q4_K_M, one R9700, 2026-12-27, the same plugins
+against llama.cpp HIP 1f48d0c2d (README source [9]):
+
+- **Faster than llama.cpp on the same file:** 115.8 / 114.7 tok/s against 105.0 / 104.9 (1.10x), and
+  451.3 / 454.0 against 311.0 / 305.2 (1.47x).
+- **Same answers:** top-1 agreement 99.32% and 99.02%, KL 0.00027 and 0.00033 at 1024 positions.
+- **Same output chained and unchained,** bit for bit, on both files.
+
 ### Not measured on 2.13.0
 
-- **Mistral-7B and Llama-3.2-1B** (`gguf_exact`): no speed, no fidelity, no served token. On the host,
-  `rad-convert` 2.13.0 with the pack writes the plane bytes of the containers measured on 2.10.1
-  (README source [8]).
-- Any comparison with llama.cpp or with a native container on this release; the KL of the Qwen4 rows.
+- Any comparison of the Qwen4 rows with llama.cpp or with a native container on this release, and their KL.
+- Prompt reading on Mistral-7B and Llama-3.2-1B.
 - The official image `stilldeadcode/radiance:2.13.0`: neither a build against its SDK nor a run on it.
 - More than one request at a time, contexts beyond 16K tokens of prompt, Qwen3.8-Flash-Next, qwen3.
 
 ### Added
 
+- **A line at startup** in both plugins: serving a GGUF's own blocks is for comparing engines and for models
+  with no native container yet, a native container is faster, and how to make one.
 - **Qwen4 GGUFs** (`gguf_exact_qwen4`, `arch/gguf_exact_qwen4/`): stock's `qwen4exp_fp8` with the series'
   serving of a GGUF's own blocks, against stock 2.13.0 with no core change. Three things the series
   did in Radiance itself are done in the pack: a fused `hc_*_down_inject` is one weight issued as two

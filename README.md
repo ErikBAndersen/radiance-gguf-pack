@@ -76,16 +76,25 @@ How to read this:
 - "Stock Radiance 2.13.0" is here a source build of the unmodified tree (fdf733d9, gfx1201, FFmpeg
   off) laid over the 2.12.0 release image, not the official 2.13.0 image.
 
-**Mistral-7B and Llama-3.2-1B: not measured on 2.13.0 yet.** What is known without a card: stock
-`rad-convert` 2.13.0 with this pack writes the same weight bytes, plane for plane, as the containers
-measured below (227 and 115 weights, none different), and they are the GGUFs' own blocks [8].
+**Mistral-7B-Instruct-v0.3 and Llama-3.2-1B-Instruct, Q4_K_M** (the same two files as below), against
+llama.cpp HIP 1f48d0c2d on the same card and day, two servers each [9]:
+
+| file | row | decode tok/s | vs llama.cpp HIP: top-1, KL |
+|---|---|---|---|
+| Mistral-7B | llama.cpp HIP | 105.0 / 104.9 | (reference) |
+| Mistral-7B | **stock Radiance 2.13.0 + this pack** | **115.8 / 114.7 (1.10x)** | 99.32% (1017/1024), 0.000270 |
+| Llama-3.2-1B | llama.cpp HIP | 311.0 / 305.2 | (reference) |
+| Llama-3.2-1B | **stock Radiance 2.13.0 + this pack** | **451.3 / 454.0 (1.47x)** | 99.02% (1014/1024), 0.000332 |
+
+The pack rows run with `RADIANCE_DS41_CHAIN=1`; without it they gave 107.0 and 402.8, with bit-equal
+output. llama.cpp's Llama-3.2-1B was slower than in the session below (338), so 1.47x is partly that; the
+pack itself was within 1.0% of its own figures there. Prompt reading was not measured. The containers
+hold the GGUFs' own blocks, plane for plane the bytes measured below [8].
 
 ### On Radiance 2.10.1, with release 2.10.1-r0.1.0 (plugin ABI 51)
 
 Fidelity here is measured over 16 prompts x 64 tokens, teacher-forced on the same token ids, top-10
-logprobs (KL over the shared top-10 plus one bucket for the rest, a lower bound). Do not carry the
-speeds over to 2.13.0: stock's own kernels and launch rules changed in between. (An unreleased port to
-2.11.0 decoded these two files 10-12% slower because of a cap on chained launches that 2.12.0 removed.)
+logprobs (KL over the shared top-10 plus one bucket for the rest, a lower bound).
 
 **Mistral-7B-Instruct-v0.3 Q4_K_M** ([bartowski/Mistral-7B-Instruct-v0.3-GGUF](https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF)
 at 61fd4167, sha256 `1270d22c...e562b6`)
@@ -123,7 +132,7 @@ How to read this:
   bytes as that build's, plane for plane [5].
 
 Sources: the raw logs of [1] to [5] are published beside the 2.10.1 release as
-`radiance-gguf-pack-2.10.1-r0.1.0-logs.tar.gz`, and the paths below are inside it. Those of [6] to [8]
+`radiance-gguf-pack-2.10.1-r0.1.0-logs.tar.gz`, and the paths below are inside it. Those of [6] to [9]
 are to be published the same way with this release.
 
 1. `radiance-gguf/v210/gllama/card7/RESULTS.md`: the fork build's own runs; output with and
@@ -149,6 +158,9 @@ are to be published the same way with this release.
 7. `radiance-gguf/table/QWEN4-UDQ4KXL.md` (2026-12-17): the method, every engine's rows, and the
    intervals of the KL (2,400 positions of code, agent, chat, prose and non-English text).
 8. `radiance-gguf/pack213/host/` (2026-12-27, no card): `conv-*.log`, `planes-*.txt`.
+9. `radiance-gguf/pack213/card/RESULTS.md`, queue pack213 (2026-12-27, the plugins of e92f8415 on a source
+   build of the unmodified 2.13.0 tree): speed, identity (ident.py, 16 prompts x 64 tokens) and fidelity
+   (cmp_engines.py `--force`, 1024 positions), with the method of [4].
 
 Reproduce one row (the stock image, this pack, one card):
 
@@ -194,7 +206,7 @@ GGUF decode kernels chain with the rest of the step. The output is bit-identical
 it: greedy text and top-10 logprobs equal at 1024 of 1024 positions on Mistral-7B and Llama-3.2-1B
 with release 2.10.1-r0.1.0 [4] (first seen on an earlier fork build [1]). There decode measured 114.8
 tok/s with it against 109.4 without on Mistral-7B, and 447.7 against 406.8 on Llama-3.2-1B [4]. On
-2.13.0 it has not been measured. For Qwen4 the measured setting is another one, `RADIANCE_GGML_CHAIN=1`
+2.13.0 they gave 115.8 against 107.0 and 451.3 against 402.8, bit-identical again [9]. For Qwen4 the measured setting is another one, `RADIANCE_GGML_CHAIN=1`
 (see "Qwen4" below); the script does not set it.
 
 ## Convert
