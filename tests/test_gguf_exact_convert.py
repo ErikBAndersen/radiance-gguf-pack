@@ -2,14 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Erik Andersen
 """Host tests of tools/gguf-exact-convert.py on small GGUF files written here (no model needed):
-the header reader, the Llama 3 rotary scaling recovered from rope_freqs.weight (Meta's values and
-others, a tensor that is not llama3 refused), the block-type check and the importer rule it adds,
-the sampling keys and the
-SentencePiece-without-merges refusal. The rope_freqs tensors are computed as llama.cpp's
-conversion/llama.py computes them (generate_extra_tensors), in f32."""
+the header reader, the block-type check and the importer rule it adds, what is left to stock
+rad-convert, the copy of a file that states four dimensions, splits, and the refusal of a
+SentencePiece vocabulary with neither merges nor scores."""
 import importlib.util
-import math
 import os
+import re
 import struct
 import sys
 import tempfile
@@ -20,25 +18,6 @@ spec = importlib.util.spec_from_file_location(
     "gec", os.path.join(HERE, "..", "tools", "gguf-exact-convert.py"))
 gec = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gec)
-
-
-def f32(x):
-    return struct.unpack("<f", struct.pack("<f", x))[0]
-
-
-def llama3_freqs(dim, theta, factor, lo, hi, orig):
-    out = []
-    for i in range(dim // 2):
-        inv = f32(1.0 / f32(math.pow(f32(theta), f32(f32(2 * i) / f32(dim)))))
-        wl = 2.0 * math.pi / inv
-        if wl < orig / hi:
-            out.append(1.0)
-        elif wl > orig / lo:
-            out.append(f32(factor))
-        else:
-            s = (orig / wl - lo) / (hi - lo)
-            out.append(f32(1.0 / ((1.0 - s) / factor + s)))
-    return out
 
 
 def s(b):
@@ -55,6 +34,8 @@ def kv_bytes(k, v):
         return s(k) + struct.pack("<If", 6, v)
     if isinstance(v, str):
         return s(k) + struct.pack("<I", 8) + s(v)
+    if isinstance(v, list) and v and isinstance(v[0], float):
+        return s(k) + struct.pack("<IIQ", 9, 6, len(v)) + struct.pack("<%df" % len(v), *v)
     if isinstance(v, list):   # of strings
         return s(k) + struct.pack("<IIQ", 9, 8, len(v)) + b"".join(s(x) for x in v)
     raise TypeError(v)
@@ -109,89 +90,67 @@ class Plan(unittest.TestCase):
         write_gguf(self.path, kvs, tensors)
         return dict(gec.plan(self.path, log=self.log.append, **kw))
 
-    def test_meta_llama3_values_are_recovered(self):
-        fr = llama3_freqs(64, 500000.0, 32.0, 1.0, 4.0, 8192.0)
-        p = self.plan(llama_kvs(), [QK, f32_tensor("rope_freqs.weight", fr)])
-        self.assertEqual(p["quantization_config.quant_method"], "gguf_exact")
-        self.assertEqual(p["rope_scaling.rope_type"], "llama3")
-        self.assertEqual(float(p["rope_scaling.factor"]), 32.0)
-        self.assertEqual(float(p["rope_scaling.low_freq_factor"]), 1.0)
-        self.assertEqual(float(p["rope_scaling.high_freq_factor"]), 4.0)
-        self.assertEqual(float(p["rope_scaling.original_max_position_embeddings"]), 8192.0)
+    def test_what_stock_reads_by_itself_is_left_to_it(self):
+        """Since 2.14.0: rope_freqs.weight as rope_scaling keys, general.sampling.* as generation.*. A --set
+        for one would replace what the reader stated."""
+        rf = f32_tensor("rope_freqs.weight", [1.0] * 8 + [8.0] * 24)
+        p = self.plan(llama_kvs(**{"general.sampling.temp": 0.5, "general.sampling.top_k": 20}), [QK, rf])
+        self.assertEqual(p, {"quantization_config.quant_method": "gguf_exact"})
 
-    def test_other_llama3_values_are_recovered(self):
-        fr = llama3_freqs(64, 500000.0, 8.0, 2.0, 16.0, 8192.0)
-        p = self.plan(llama_kvs(), [QK, f32_tensor("rope_freqs.weight", fr)])
-        self.assertAlmostEqual(float(p["rope_scaling.low_freq_factor"]), 2.0, places=3)
-        self.assertAlmostEqual(float(p["rope_scaling.high_freq_factor"]), 16.0, places=2)
-        self.assertEqual(float(p["rope_scaling.factor"]), 8.0)
-
-    def test_a_tensor_that_is_not_llama3_is_refused(self):
-        fr = llama3_freqs(64, 500000.0, 32.0, 1.0, 4.0, 8192.0)
-        fr[3] = fr[3] * 1.5 + 0.25
-        with self.assertRaisesRegex(gec.GgufError, "not llama3 frequency scaling"):
-            self.plan(llama_kvs(), [QK, f32_tensor("rope_freqs.weight", fr)])
-
-    def test_rope_freqs_stated_at_four_dimensions(self):
+    def test_four_stated_dimensions_are_planned_alike(self):
         """llama-quantize since llama.cpp 70c67e1cf states [32, 1, 1, 1] where older ones state [32]."""
-        rf = f32_tensor("rope_freqs.weight", llama3_freqs(64, 500000.0, 32.0, 1.0, 4.0, 8192))
+        rf = f32_tensor("rope_freqs.weight", [1.0] * 32)
         want = self.plan(llama_kvs(), [QK, rf])
         four = [(n, d + [1] * (4 - len(d)), t, b) for n, d, t, b in (QK, rf)]
+        self.assertFalse(any("states four for every tensor" in m for m in self.log))
         self.assertEqual(self.plan(llama_kvs(), four), want)
-        self.assertEqual(want["rope_scaling.rope_type"], "llama3")
         self.assertTrue(any("states four for every tensor" in m for m in self.log))
 
-    def test_no_rope_freqs_no_scaling_keys(self):
-        p = self.plan(llama_kvs(), [QK])
-        self.assertNotIn("rope_scaling.rope_type", p)
-
     def test_block_types_stock_does_not_import_use_the_importer(self):
-        q5k = ("blk.0.ffn_down.weight", [256, 128], 13, b"\0" * (128 * 176))
+        q5 = ("blk.0.ffn_down.weight", [256, 128], 6, b"\0" * (128 * 176))     # q5_0: 8 blocks a row
         info = {}
-        self.plan(llama_kvs(), [QK, q5k], info=info)
-        self.assertEqual(info["ggx"], ["q5_K"])
-        self.assertTrue(any("*=ggx:src=FILE" in m and "q5_K" in m for m in self.log))
+        self.plan(llama_kvs(), [QK, q5], info=info)
+        self.assertEqual(info["ggx"], ["q5_0"])
+        self.assertTrue(any("*=ggx:src=FILE" in m and "q5_0" in m for m in self.log))
         # only stock's own types: no rule, unless asked for
-        info = {}
-        self.plan(llama_kvs(), [QK], info=info)
-        self.assertEqual(info["ggx"], [])
-        self.plan(llama_kvs(), [QK, q5k], importer="always", info=info)
-        self.assertEqual(info["ggx"], ["q4_K", "q5_K"])
+        for t, size in ((12, 144), (13, 176), (14, 210), (8, 8 * 34), (7, 8 * 24), (16, 66)):
+            info = {}
+            own = ("blk.0.ffn_down.weight", [256, 128], t, b"\0" * (128 * size))
+            self.plan(llama_kvs(), [QK, own], info=info)
+            self.assertEqual(info["ggx"], [])
+        for t, name, size in ((41, "q1_0", 2 * 18), (42, "q2_0", 4 * 18)):
+            info = {}
+            one = ("blk.0.ffn_down.weight", [256, 128], t, b"\0" * (128 * size))
+            self.plan(llama_kvs(), [QK, one], info=info)
+            self.assertEqual(info["ggx"], [name])
+        self.plan(llama_kvs(), [QK, q5], importer="always", info=info)
+        self.assertEqual(info["ggx"], ["q4_K", "q5_0"])
         # --importer never: the release behaviour, refused by tensor name
-        with self.assertRaisesRegex(gec.GgufError, r"blk\.0\.ffn_down\.weight \(q5_K\)"):
-            self.plan(llama_kvs(), [QK, q5k], importer="never")
+        with self.assertRaisesRegex(gec.GgufError, r"blk\.0\.ffn_down\.weight \(q5_0\)"):
+            self.plan(llama_kvs(), [QK, q5], importer="never")
 
     def test_types_nothing_imports_are_refused_by_name(self):
-        for t, name, size in ((42, "q2_0", 34), (41, "q1_0", 18), (1, "f16", 2 * 256), (34, "tq1_0", 54)):
+        for t, name, size in ((1, "f16", 2 * 256), (34, "tq1_0", 54)):
             bad = ("blk.0.ffn_down.weight", [256, 128], t, b"\0" * (128 * size))
             with self.assertRaisesRegex(gec.GgufError, r"blk\.0\.ffn_down\.weight \(%s\)" % name):
                 self.plan(llama_kvs(), [QK, bad])
 
     def test_the_importer_list_is_the_plugins(self):
-        with open(os.path.join(HERE, "..", "quant", "ggx_import", "ggx_import.cpp")) as f:
+        """The importer writes the types the pack's libquant has planes for."""
+        with open(os.path.join(HERE, "..", "vendor", "libquant", "lq_ggml_planes.cpp")) as f:
             src = f.read()
-        body = src[src.index("bool stock_decodes"):]
-        body = body[:body.index("default:")]
-        import re
-        got = set()
-        for m in re.findall(r"GGML_TYPE_(\w+)", body):
-            got.add(m.lower()[:-2] + "_K" if m.endswith("_K") else m.lower())
-        self.assertEqual(got, gec.GGX)
+        body = src[src.index("const PlaneKind kPlaneKinds[] = {"):]
+        self.assertEqual(set(re.findall(r'\{ "(\w+)",', body[:body.index("};")])), gec.GGX)
 
-    def test_sampling_keys_are_mapped_and_others_listed(self):
-        p = self.plan(llama_kvs(**{"general.sampling.temp": 0.5, "general.sampling.top_k": 20,
-                                   "general.sampling.mirostat": 2}), [QK])
-        self.assertEqual(float(p["generation.temperature"]), 0.5)
-        self.assertEqual(p["generation.top_k"], "20")
-        self.assertTrue(any("mirostat" in m and "not used" in m for m in self.log))
-
-    def test_spm_without_merges_needs_a_tokenizer(self):
+    def test_spm_with_neither_merges_nor_scores_needs_a_tokenizer(self):
         kv = llama_kvs(**{"tokenizer.ggml.model": "llama"})
         del kv["tokenizer.ggml.merges"]
         with self.assertRaisesRegex(gec.GgufError, "SentencePiece"):
             self.plan(kv, [QK])
         self.plan(kv, [QK], tokenizer="tokenizer.json")
         self.plan(kv, [QK], allow_spm_as_bpe=True)
+        self.plan(dict(kv, **{"tokenizer.ggml.scores": [0.0, -1.0]}), [QK])     # stock derives the merges
+        self.assertTrue(any("derives them from its scores" in m for m in self.log))
 
     def test_other_architectures_are_refused(self):
         with self.assertRaisesRegex(gec.GgufError, "architecture"):
@@ -224,8 +183,8 @@ class Plan(unittest.TestCase):
         return rc, out.getvalue(), err.getvalue()
 
     def test_dry_run_command_with_the_importer(self):
-        q5k = ("blk.0.ffn_down.weight", [256, 128], 13, b"\0" * (128 * 176))
-        write_gguf(self.path, llama_kvs(), [QK, q5k])
+        q5 = ("blk.0.ffn_down.weight", [256, 128], 6, b"\0" * (128 * 176))     # q5_0: 8 blocks a row
+        write_gguf(self.path, llama_kvs(), [QK, q5])
         home = os.path.join(self.dir.name, "home")
         os.makedirs(os.path.join(home, "architectures"))
         out = os.path.join(self.dir.name, "o.rad")
@@ -266,7 +225,7 @@ class Plan(unittest.TestCase):
     def test_a_file_of_four_stated_dimensions_is_converted_from_a_copy(self):
         """What rad-convert is given: the file older tools write, byte for byte; the source is left as it
         was and the copy is gone afterwards."""
-        rf = f32_tensor("rope_freqs.weight", llama3_freqs(64, 500000.0, 32.0, 1.0, 4.0, 8192))
+        rf = f32_tensor("rope_freqs.weight", [1.0 + i / 32 for i in range(32)])
         odd = ("blk.0.odd.weight", [1, 32], 0, bytes(range(128)))     # a leading 1 is a dimension
         ts = [QK, rf, odd]
         four = [(n, d + [1] * (4 - len(d)), t, b) for n, d, t, b in ts]
@@ -318,12 +277,12 @@ class Plan(unittest.TestCase):
         first, _ = self.qwen4()
         info = {}
         sets = dict(gec.plan(first, log=self.log.append, info=info))
-        self.assertEqual(sets["mtp_num_hidden_layers"], "1")
+        self.assertEqual(sets, {"quantization_config.quant_method": "gguf_exact"})
         self.assertEqual(info["max_ctx"], "262144")
         self.assertEqual(info["ggx"], ["q4_K", "q8_0"])
         self.assertEqual(len(info["parts"]), 2)
         self.assertIn("blk.*.ssm_ab.weight=cast:dtype=bf16", info["casts"])
-        self.assertNotIn("mtp_num_hidden_layers", dict(gec.plan(first, log=self.log.append, mtp=False)))
+        self.assertEqual(dict(gec.plan(first, log=self.log.append, mtp=False))["qwen4exp.mtp_num_hidden_layers"], "0")
         rc, cmd, _ = self.run_main([first, "-o", os.path.join(self.dir.name, "o.rad"), "--local", "--dry-run"])
         self.assertEqual(rc, 0)
         self.assertLess(cmd.index("*_hc_down.weight=cast"), cmd.index("*=ggx:src="))   # the first match wins
@@ -355,7 +314,7 @@ class Plan(unittest.TestCase):
         rc, _, _ = self.local([first, "-o", out, "--table", table],
                               "cp \"$(dirname \"$1\")/q-00002-of-00002.gguf\" '%s'\n" % out)
         self.assertEqual(rc, 0)
-        kv, tensors, data, _ = gec.read_gguf(out)
+        kv, tensors, data = gec.read_gguf(out)
         self.assertEqual((kv["split.no"], kv["split.count"], kv["split.tensors.count"]), (1, 2, 3))
         self.assertEqual([t[0] for t in tensors], ["per_layer_token_embd.weight"])
         with open(out, "rb") as f:

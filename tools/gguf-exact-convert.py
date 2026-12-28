@@ -2,48 +2,47 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Erik Andersen
 """gguf-exact-convert.py -- convert a llama.cpp GGUF into a Radiance container that the pack's
-gguf_exact plugins serve from the file's own blocks, with STOCK rad-convert (Radiance 2.13.0).
+gguf_exact plugins serve from the file's own blocks, with STOCK rad-convert (Radiance 2.14.0).
 
-It reads the GGUF header (and one small tensor, rope_freqs.weight) and runs
+It reads the GGUF header and runs
 
     rad-convert FILE.gguf --set quantization_config.quant_method=gguf_exact [--set ...] \
         [--quant '*=ggx:src=FILE.gguf'] -o OUT.rad
 
 adding what stock rad-convert does not take from the file itself:
 
-  * Llama 3's rotary scaling. llama.cpp's converter stores it as the tensor rope_freqs.weight, not
-    as keys; a plugin cannot read tensor values while it declares, so the four parameters
-    (rope_type llama3, factor, low_freq_factor, high_freq_factor, original_max_position_embeddings)
-    are recovered here, the tensor recomputed from them entry for entry (within 1e-5, as our
-    in-tree reader does), and passed as --set rope_scaling.*. Any other rope_freqs.weight is refused.
-  * The file's sampling defaults (general.sampling.temp / top_k / top_p / min_p) as the engine's
-    generation.* keys. Other general.sampling.* keys are listed as not used.
-  * The block types. Stock rad-convert imports q8_0, q4_K, q6_K, q5_1 and iq2_xxs as their planes
-    by itself (f32 and bf16 tensors are kept as they are). A file with any other block type the
-    pack's importer writes (q4_0 q4_1 q5_0 q2_K q3_K q5_K iq4_nl iq4_xs iq2_xs iq2_s iq3_xxs iq3_s
-    iq1_s iq1_m) is converted with the rule `*=ggx:src=FILE.gguf`: the pack's quantiser plugin
+  * The block types. Stock rad-convert imports q8_0, q4_K, q5_K, q6_K, q5_1 and iq2_xxs as their
+    planes by itself (f32 and bf16 tensors are kept as they are). A file with any other block type the
+    pack's importer writes (q4_0 q4_1 q5_0 q2_K q3_K iq4_nl iq4_xs iq2_xs iq2_s iq3_xxs iq3_s iq1_s
+    iq1_m q1_0 q2_0) is converted with the rule `*=ggx:src=FILE.gguf`: the pack's quantiser plugin
     `ggx` (quantizers/ggx_import.so) then writes each tensor's own blocks as their planes, and
-    checks them against the f32 rad-convert read. Any other type is refused by tensor name (q1_0,
-    q2_0, tq1_0, tq2_0, mxfp4: stock rad-convert cannot read them; f16, which no rule here keeps).
+    checks them against the f32 rad-convert read. Any other type is refused by tensor name (tq1_0,
+    tq2_0 and mxfp4, which the pack has no planes for; f16, which no rule here keeps).
     --importer always uses the rule for every file, never refuses the file instead.
   * A split GGUF: name its first part; the others are read beside it.
   * Four stated dimensions. llama-quantize and gguf-split since llama.cpp 70c67e1cf (15 December
     2026) state every tensor's dimensions as four, a vector as [n, 1, 1, 1], where older ones left
-    the trailing 1s out. Stock rad-convert 2.13.0 takes the 1s for dimensions and refuses the
+    the trailing 1s out. Stock rad-convert 2.14.0 takes the 1s for dimensions and refuses the
     shapes, so such a file is copied beside OUT with the tensor table the older ones write (the
     data as it is), converted from there, and the copy removed.
-  * Qwen4 (qwen4exp, Qwen4-35B-A3B and its fine-tunes): the MTP block's count, which stock takes
-    only from config.json (--no-mtp leaves the block out); --max-ctx 262144 unless you give one
+  * Qwen4 (qwen4exp, Qwen4-35B-A3B and its fine-tunes): --max-ctx 262144 unless you give one
     (the file's 1M context sizes a plane no card holds); and the bf16 casts of the few matrices the
     engine reads as bf16 rows only: the connections' down, up and inject matrices, the MTP entry's
     halves, the delta net's a|b projection, the n-gram convolution and the indexer's q|k. A Q8_0
     value that needs more than bf16's 8 mantissa bits is rounded there; every other matrix keeps
     the file's blocks. Where the n-gram table is a file of its own (engram-*.gguf_file) and stands
     for the split's last part, --table FILE: a copy with the part's numbers in its header is written
-    beside OUT for the conversion (as large as the table) and removed after it.
-  * A SentencePiece vocabulary without merges (Mistral v0.3, Gemma): stock Radiance tokenises it
-    as BPE over single characters, so text prompts would not match llama.cpp. Give the model's
-    tokenizer.json (--tokenizer) or say --allow-spm-as-bpe (for token-id clients only).
+    beside OUT for the conversion (as large as the table) and removed after it. --no-mtp leaves the
+    file's MTP draft block out.
+  * A SentencePiece vocabulary with neither merges nor scores: stock Radiance cuts text for it into
+    single characters, so text prompts would not match llama.cpp. Give the model's tokenizer.json
+    (--tokenizer) or say --allow-spm-as-bpe (for token-id clients only). With scores, as llama.cpp's
+    converter writes them (Mistral v0.3), stock derives the merges.
+
+What stock rad-convert reads from the file by itself since 2.14.0 is left to it: Llama 3's rotary
+scaling (the tensor rope_freqs.weight, stated as rope_scaling.*), the sampling defaults
+(general.sampling.*, stated as generation.*; it names those it has no setting for) and Qwen4's MTP
+block.
 
 Runs rad-convert either in the stock image (--docker IMAGE, the default; the pack's plugin
 directory mounted ahead of the image's) or from PATH (--local, RADIANCE_HOME set by the caller).
@@ -51,7 +50,6 @@ Python 3.8+, standard library only (the stock image has no python, so this runs 
 """
 import argparse
 import fnmatch
-import math
 import os
 import re
 import shlex
@@ -67,14 +65,13 @@ GGML_TYPES = {
     23: "iq4_xs", 24: "i8", 25: "i16", 26: "i32", 27: "i64", 28: "f64", 29: "iq1_m", 30: "bf16",
     34: "tq1_0", 35: "tq2_0", 39: "mxfp4", 41: "q1_0", 42: "q2_0",
 }
-# Stock 2.13.0 rad-convert imports these GGUF block types as planes with no recipe
+# Stock 2.14.0 rad-convert imports these GGUF block types as planes with no recipe
 # (core/format/checkpoint.cpp, ggml_plane_encoding); f32 and bf16 tensors are kept as they are.
-IMPORTED = {"q8_0", "q4_K", "q6_K", "q5_1", "iq2_xxs"}
+IMPORTED = {"q8_0", "q4_K", "q5_K", "q6_K", "q5_1", "iq2_xxs"}
 # The pack's importer quantiser `ggx` (quant/ggx_import) writes these as their planes through the
-# rule this script adds: the types stock rad-convert can dequantise and the pack's libquant has
-# planes for. The list in quant/ggx_import/ggx_import.cpp (stock_decodes) is the same one.
-GGX = IMPORTED | {"q4_0", "q4_1", "q5_0", "q2_K", "q3_K", "q5_K", "iq4_nl", "iq4_xs", "iq2_xs",
-                  "iq2_s", "iq3_xxs", "iq3_s", "iq1_s", "iq1_m"}
+# rule this script adds: the pack's plane table (kPlaneKinds in vendor/libquant/lq_ggml_planes.cpp).
+GGX = IMPORTED | {"q4_0", "q4_1", "q5_0", "q2_K", "q3_K", "iq4_nl", "iq4_xs", "iq2_xs", "iq2_s",
+                  "iq3_xxs", "iq3_s", "iq1_s", "iq1_m", "q1_0", "q2_0"}
 KEPT = {"f32", "bf16"}
 ARCHES = {"llama", "qwen3", "qwen4exp"}
 # qwen4exp: the declared weights the engine reads as bf16 rows, by gguf_exact_qwen4's names, and the
@@ -85,21 +82,14 @@ QWEN4_CAST_SRC = ("*.hc_*.weight", "output_hc_*.weight", "*.nextn.*", "*.ssm_alp
                   "*.ssm_beta_alpha.weight", "*.ple_conv1d.weight", "*.indexer.*")
 QWEN4_CTX = "262144"
 TABLE = "per_layer_token_embd.weight"
-SAMPLING = {   # GGUF general.sampling.* -> the engine's generation.* (core/gen_config.cpp)
-    "general.sampling.temp": "generation.temperature",
-    "general.sampling.top_k": "generation.top_k",
-    "general.sampling.top_p": "generation.top_p",
-    "general.sampling.min_p": "generation.min_p",
-}
-
 
 class GgufError(Exception):
     pass
 
 
-def read_gguf(path, want_tensor=None, raw=None):
-    """The header of a GGUF file: (kv dict, [(name, dims, type, offset)], data_start, tensor bytes
-    of `want_tensor` as f32 list or None). Arrays of strings are kept as lists; tokens are read.
+def read_gguf(path, raw=None):
+    """The header of a GGUF file: (kv dict, [(name, dims, type, offset)], data_start). Arrays of
+    strings are kept as lists; tokens are read.
     Of a tensor stated at four dimensions the trailing 1s are left out (a file's own [n, 1] is kept);
     `raw`, a dict when given, gets "units": how many tensors had any, "at": where the tensor table
     starts, "table": its bytes without them."""
@@ -161,21 +151,14 @@ def read_gguf(path, want_tensor=None, raw=None):
         align = int(kv.get("general.alignment", 32))
         pos = f.tell()
         data = (pos + align - 1) // align * align
-        want = None
-        for name, dims, t, off in tensors:
-            if name == want_tensor:
-                if t != 0 or len(dims) != 1:
-                    raise GgufError("%s: %s is not a 1-d f32 tensor" % (path, name))
-                f.seek(data + off)
-                want = list(struct.unpack("<%df" % dims[0], rd(4 * dims[0])))
-        return kv, tensors, data, want
+        return kv, tensors, data
 
 
 def copy_own_dims(src, dst):
     """A copy of the GGUF `src` at `dst` whose tensors state their own dimensions, not four: the same
     keys, tensors and data, the data section moved up by what the tensor table lost."""
     raw = {}
-    kv, _, data, _ = read_gguf(src, raw=raw)
+    kv, _, data = read_gguf(src, raw=raw)
     with open(src, "rb") as f, open(dst, "wb") as g:
         g.write(f.read(raw["at"]) + raw["table"])
         g.write(b"\0" * (-g.tell() % int(kv.get("general.alignment", 32))))
@@ -244,63 +227,6 @@ def table_part_patches(path, no, count, n_tensors):
     return out
 
 
-def f32(x):
-    return struct.unpack("<f", struct.pack("<f", x))[0]
-
-
-def llama3_from_freqs(freqs, head_dim, theta, orig):
-    """Recover rope_type llama3's (factor, low_freq_factor, high_freq_factor) from llama.cpp's
-    rope_freqs.weight (conversion/llama.py, generate_extra_tensors): Meta's low 1 / high 4 first,
-    else the two the blended entries fix. None when no llama3 scaling recomputes every entry within
-    1e-5. Ported from the series' GGUF reader (1ecb53ae, core/format/checkpoint.cpp)."""
-    half = head_dim // 2
-    if len(freqs) != half:
-        return None
-
-    def inv(i):   # torch's f32 1 / base ** (arange(0, dim, 2) / dim)
-        e = f32(f32(2 * i) / f32(head_dim))
-        return f32(1.0 / f32(math.pow(theta, e)))
-
-    def factors(factor, lo, hi, i):
-        wl = 2.0 * math.pi / inv(i)
-        if wl < orig / hi:
-            return 1.0
-        if wl > orig / lo:
-            return factor
-        s = (orig / wl - lo) / (hi - lo)
-        return 1.0 / ((1.0 - s) / factor + s)
-
-    factor = max(freqs)
-
-    def matches(lo, hi):
-        if not (lo > 0.0) or not (hi > lo):
-            return False
-        return all(abs(factors(factor, lo, hi, i) - freqs[i]) <= 1e-5 * freqs[i]
-                   for i in range(half))
-
-    lo, hi = 1.0, 4.0
-    if factor > 1.0 and matches(lo, hi):
-        return factor, lo, hi
-    pts = [(inv(i), (1.0 / v - 1.0 / factor) / (1.0 - 1.0 / factor))
-           for i, v in enumerate(freqs) if 1.0 < v < factor]
-    if factor > 1.0 and len(pts) >= 2:
-        (p0, s0), (p1, s1) = pts[0], pts[-1]
-        if p1 != p0:
-            a = (s1 - s0) / (p1 - p0)
-            b = s0 - a * p0
-            if a != 0:
-                width = orig / (2.0 * math.pi * a)
-                lo = -b * width
-                hi = lo + width
-                if math.isfinite(lo) and math.isfinite(hi) and matches(lo, hi):
-                    return factor, lo, hi
-    return None
-
-
-def g17(x):
-    return "%.17g" % x
-
-
 def plan(path, tokenizer=None, allow_spm_as_bpe=False, log=print, importer="auto", info=None,
          table=None, mtp=True):
     """The --set pairs for one GGUF, or GgufError naming what is refused. `importer` is auto (use
@@ -310,7 +236,7 @@ def plan(path, tokenizer=None, allow_spm_as_bpe=False, log=print, importer="auto
     bf16 casts ahead of the rule, "max_ctx": the context to declare at unless the caller gives one,
     "restate": the numbers (from 0) of the parts that state four dimensions for every tensor."""
     raw, restate = {}, []
-    kv, tensors, _, freqs = read_gguf(path, want_tensor="rope_freqs.weight", raw=raw)
+    kv, tensors, _ = read_gguf(path, raw=raw)
     if raw["units"]:
         restate.append(0)
     arch = kv.get("general.architecture")
@@ -346,7 +272,7 @@ def plan(path, tokenizer=None, allow_spm_as_bpe=False, log=print, importer="auto
             restate.append(i)
     if restate:
         log("dimensions: %s states four for every tensor (llama.cpp's writer since December 2026), and stock "
-            "rad-convert 2.13.0 refuses those shapes; converting a copy that states each tensor's own, made "
+            "rad-convert 2.14.0 refuses those shapes; converting a copy that states each tensor's own, made "
             "beside the container and removed" % ("the file" if len(parts) == 1 else "part " + ", ".join(
                 str(i + 1) for i in restate)))
     n_split = int(kv.get("split.tensors.count", len(tensors)))
@@ -362,18 +288,17 @@ def plan(path, tokenizer=None, allow_spm_as_bpe=False, log=print, importer="auto
     if q4:
         casts = ["%s=cast:dtype=bf16" % p for p in QWEN4_CAST]
         max_ctx = QWEN4_CTX
-        n_mtp = int(kv.get("qwen4exp.nextn_predict_layers", 0))
-        if n_mtp and mtp:
-            sets.append(("mtp_num_hidden_layers", str(n_mtp)))
-            log("MTP: the file's %d draft block(s) are converted (--no-mtp leaves them out)" % n_mtp)
+        if int(kv.get("qwen4exp.nextn_predict_layers", 0)):
+            if not mtp:
+                sets.append(("qwen4exp.mtp_num_hidden_layers", "0"))
+            log("MTP: the file's draft block is " + ("read by stock rad-convert (--no-mtp leaves it out)"
+                                                     if mtp else "left out"))
 
     # Block types.
     bad, counts, need = [], {}, set()
     for name, dims, t, _ in tensors:
         tn = GGML_TYPES.get(t, "type %d" % t)
         counts[tn] = counts.get(tn, 0) + 1
-        if name == "rope_freqs.weight":
-            continue
         if tn in IMPORTED or tn in KEPT:
             continue
         if q4 and tn == "f16" and any(fnmatch.fnmatchcase(name, p) for p in QWEN4_CAST_SRC):
@@ -387,11 +312,11 @@ def plan(path, tokenizer=None, allow_spm_as_bpe=False, log=print, importer="auto
         some = ", ".join(bad[:8]) + (" ..." if len(bad) > 8 else "")
         if importer == "never":
             raise GgufError(
-                "%d tensor(s) of block types stock rad-convert 2.13.0 does not import without a "
+                "%d tensor(s) of block types stock rad-convert 2.14.0 does not import without a "
                 "recipe (it imports %s), and --importer never: %s"
                 % (len(bad), ", ".join(sorted(IMPORTED)), some))
         raise GgufError(
-            "%d tensor(s) of types neither stock rad-convert 2.13.0 imports (%s) nor the pack's "
+            "%d tensor(s) of types neither stock rad-convert 2.14.0 imports (%s) nor the pack's "
             "importer writes (%s): %s" % (len(bad), ", ".join(sorted(IMPORTED)),
                                           ", ".join(sorted(GGX - IMPORTED)), some))
     if importer == "always" or (q4 and importer == "auto"):   # qwen4exp: one path for every type
@@ -405,57 +330,23 @@ def plan(path, tokenizer=None, allow_spm_as_bpe=False, log=print, importer="auto
         info.update(ggx=sorted(need), parts=parts, table=parts[-1] if table else None, casts=casts,
                     max_ctx=max_ctx, n_split=n_split, restate=restate)
 
-    # Llama 3 rotary scaling.
-    if freqs is not None:
-        if arch != "llama":
-            raise GgufError("%s: rope_freqs.weight in a %s file; read for llama only" % (path, arch))
-        if ("%s.rope.scaling.type" % arch) in kv:
-            raise GgufError("%s: the file states a rotary scaling (%s) and rope_freqs.weight both"
-                            % (path, kv["%s.rope.scaling.type" % arch]))
-        n_embd = int(kv["%s.embedding_length" % arch])
-        n_head = int(kv["%s.attention.head_count" % arch])
-        head_dim = int(kv.get("%s.attention.key_length" % arch, n_embd // n_head))
-        theta = float(kv.get("%s.rope.freq_base" % arch, 10000.0))
-        orig = float(kv.get("%s.rope.scaling.original_context_length" % arch, 8192))
-        got = llama3_from_freqs(freqs, head_dim, theta, orig)
-        if got is None:
-            raise GgufError("%s: rope_freqs.weight (largest factor %g) is not llama3 frequency "
-                            "scaling at theta %g, original context %g; it is not served unscaled"
-                            % (path, max(freqs) if freqs else 0.0, theta, orig))
-        factor, lo, hi = got
-        sets += [("rope_scaling.rope_type", "llama3"), ("rope_scaling.factor", g17(factor)),
-                 ("rope_scaling.low_freq_factor", g17(lo)),
-                 ("rope_scaling.high_freq_factor", g17(hi)),
-                 ("rope_scaling.original_max_position_embeddings", g17(orig))]
-        log("rope_freqs.weight is llama3 rotary scaling: factor %g, low_freq_factor %g, "
-            "high_freq_factor %g, original context %g (every one of its %d entries recomputed "
-            "within 1e-5)" % (factor, lo, hi, orig, len(freqs)))
-
-    # Sampling defaults.
-    for k in sorted(kv):
-        if not k.startswith("general.sampling."):
-            continue
-        if k in SAMPLING:
-            sets.append((SAMPLING[k], g17(float(kv[k])) if isinstance(kv[k], float) else str(kv[k])))
-            log("sampling: %s = %s -> %s" % (k, kv[k], SAMPLING[k]))
-        else:
-            log("sampling: %s = %s is not used (the engine has no such setting)" % (k, kv[k]))
-
     # Tokenizer.
     model = kv.get("tokenizer.ggml.model")
     if model == "llama" and not kv.get("tokenizer.ggml.merges"):
         if tokenizer:
             log("tokenizer: SentencePiece vocabulary without merges; using %s" % tokenizer)
+        elif kv.get("tokenizer.ggml.scores"):
+            log("tokenizer: SentencePiece vocabulary without merges; stock rad-convert derives them from "
+                "its scores")
         elif allow_spm_as_bpe:
-            log("tokenizer: SentencePiece vocabulary without merges, tokenised by stock Radiance as "
-                "BPE over single characters (--allow-spm-as-bpe): text prompts will not match "
-                "llama.cpp's tokens; clients sending token ids are unaffected")
+            log("tokenizer: SentencePiece vocabulary with neither merges nor scores, cut by stock Radiance "
+                "into single characters (--allow-spm-as-bpe): text prompts will not match llama.cpp's "
+                "tokens; clients sending token ids are unaffected")
         else:
             raise GgufError(
-                "%s: a SentencePiece vocabulary without merges, which stock Radiance tokenises as "
-                "BPE over single characters (text prompts would not match llama.cpp); give the "
-                "model's tokenizer.json with --tokenizer, or --allow-spm-as-bpe for token-id "
-                "clients" % path)
+                "%s: a SentencePiece vocabulary with neither merges nor scores, which stock Radiance cuts "
+                "into single characters (text prompts would not match llama.cpp); give the model's "
+                "tokenizer.json with --tokenizer, or --allow-spm-as-bpe for token-id clients" % path)
     return sets
 
 
@@ -469,9 +360,9 @@ def main(argv=None):
     ap.add_argument("-o", "--out", required=True, help="the container to write (.rad)")
     ap.add_argument("--tokenizer", help="the model's tokenizer.json (SentencePiece vocabularies)")
     ap.add_argument("--allow-spm-as-bpe", action="store_true",
-                    help="convert a SentencePiece vocabulary without merges anyway")
+                    help="convert a SentencePiece vocabulary with neither merges nor scores anyway")
     mode = ap.add_mutually_exclusive_group()
-    mode.add_argument("--docker", metavar="IMAGE", default="stilldeadcode/radiance:2.13.0",
+    mode.add_argument("--docker", metavar="IMAGE", default="stilldeadcode/radiance:2.14.0",
                       help="run rad-convert in this stock image (default %(default)s)")
     mode.add_argument("--local", action="store_true",
                       help="run rad-convert from PATH (set RADIANCE_HOME to the pack first)")
