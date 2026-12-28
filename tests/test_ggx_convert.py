@@ -8,18 +8,20 @@
 GGX_IMPORT_TEST is the pack's test program (tests/ggx_import_test.cpp), RAD_CONVERT the stock
 converter, RADIANCE_HOME the pack's plugin directory followed by stock's (a:b).
 
-1. A three-layer llama GGUF is written here with a tensor of every block type the importer
-   writes (19: the fused q|k|v and gate|up of layer 0, part-by-part mixes in layers 1 and 2, a
+1. A four-layer llama GGUF is written here with a tensor of every block type the importer
+   writes (21: the fused q|k|v and gate|up of layer 0, part-by-part mixes in the other layers, a
    tied head), its blocks random and finite. tools/gguf-exact-convert.py converts it; it must add
    the importer rule by itself. Every weight `ggx` wrote in the container is then held to the
    GGUF's own block bytes (ggx_import_test --container: the planes packed back with the pack's
-   libquant), and every one of the 19 types must be among them.
-2. The same shapes in the five types stock imports by itself, converted without the rule and with
+   libquant), and every one of the 21 types must be among them.
+2. The same shapes in the six types stock imports by itself, converted without the rule and with
    it (--importer never / always): the two containers must hold the same planes, weight for
    weight (ggx_import_test --same-planes).
 3. The file of 1 with every tensor stated at four dimensions, as llama-quantize writes it since
    llama.cpp 70c67e1cf, must give the container of 1, weight for weight.
-4. A rule whose src names another GGUF (same shapes, other blocks) must stop the conversion and
+4. The file of 1 stating a sliding window shorter than its context, which stock's reader calls mistral,
+   must be refused with the key's name and nothing written; stating 0, it must give the planes of 1.
+5. A rule whose src names another GGUF (same shapes, other blocks) must stop the conversion and
    leave no container.
 """
 import os
@@ -39,13 +41,13 @@ TYPES = {
     "q5_K": (13, 256, 176), "q6_K": (14, 256, 210), "iq2_xxs": (16, 256, 66),
     "iq2_xs": (17, 256, 74), "iq3_xxs": (18, 256, 98), "iq1_s": (19, 256, 50),
     "iq4_nl": (20, 32, 18), "iq3_s": (21, 256, 110), "iq2_s": (22, 256, 82),
-    "iq4_xs": (23, 256, 136), "iq1_m": (29, 256, 56),
+    "iq4_xs": (23, 256, 136), "iq1_m": (29, 256, 56), "q1_0": (41, 128, 18), "q2_0": (42, 64, 18),
 }
 N_EMBD, N_HEAD, N_KV, N_FF, N_VOCAB = 256, 4, 2, 512, 64
 HEAD_DIM = N_EMBD // N_HEAD
 
-# layer -> tensor -> type. Layer 0: q|k|v and gate|up of one type each (declared fused); layers 1
-# and 2: mixes (declared part by part). The head is tied to the token table.
+# layer -> tensor -> type. Layer 0: q|k|v and gate|up of one type each (declared fused); the others:
+# mixes (declared part by part). The head is tied to the token table.
 EVERY = [
     {"attn_q": "q5_K", "attn_k": "q5_K", "attn_v": "q5_K", "attn_output": "iq4_xs",
      "ffn_gate": "q3_K", "ffn_up": "q3_K", "ffn_down": "q4_0"},
@@ -53,6 +55,8 @@ EVERY = [
      "ffn_gate": "iq3_s", "ffn_up": "iq3_xxs", "ffn_down": "iq2_s"},
     {"attn_q": "iq2_xs", "attn_k": "iq2_xxs", "attn_v": "q4_K", "attn_output": "iq1_s",
      "ffn_gate": "iq1_m", "ffn_up": "q5_1", "ffn_down": "q8_0"},
+    {"attn_q": "q1_0", "attn_k": "q2_0", "attn_v": "q8_0", "attn_output": "q2_0",
+     "ffn_gate": "q2_0", "ffn_up": "q1_0", "ffn_down": "q1_0"},
 ]
 EVERY_EMBD = "q6_K"
 NATIVE = [
@@ -60,6 +64,8 @@ NATIVE = [
      "ffn_gate": "q4_K", "ffn_up": "q4_K", "ffn_down": "q6_K"},
     {"attn_q": "q8_0", "attn_k": "q8_0", "attn_v": "q8_0", "attn_output": "q5_1",
      "ffn_gate": "iq2_xxs", "ffn_up": "q5_1", "ffn_down": "iq2_xxs"},
+    {"attn_q": "q5_K", "attn_k": "q5_K", "attn_v": "q5_K", "attn_output": "q5_K",
+     "ffn_gate": "q5_K", "ffn_up": "q6_K", "ffn_down": "q5_K"},
 ]
 NATIVE_EMBD = "q6_K"
 
@@ -222,8 +228,8 @@ def main():
         seen = {ln.split()[1] for ln in txt.splitlines() if ln.startswith("ggx-container:") and
                 "block bytes identical" in ln}
         want = {t for layer in EVERY for t in layer.values()} | {EVERY_EMBD}
-        check(len(want) == 19 and seen == want,
-              "all 19 block types are among them (missing: %s)" % (sorted(want - seen) or "none"))
+        check(len(want) == 21 and seen == want,
+              "all 21 block types are among them (missing: %s)" % (sorted(want - seen) or "none"))
         last = [ln for ln in txt.splitlines() if "written by ggx" in ln]
         n_other = int(last[0].split(";")[1].split()[0]) if last else -1
         check(n_other == 0, "no block-coded weight was written by anything else (%d)" % n_other)
@@ -263,7 +269,24 @@ def main():
     else:
         print(log[-6000:])
 
-    # 4. a rule naming another file is refused, nothing written
+    # 4. a sliding window
+    window, out5 = os.path.join(work, "window.gguf"), os.path.join(work, "window.rad")
+    write_gguf(window, dict(kvs, **{"llama.attention.sliding_window": 64}), ts)
+    rc5, log = convert(window, out5)
+    check(rc5 != 0 and not os.path.exists(out5), "a file with a sliding window is refused (rc %d)" % rc5)
+    check("states llama.attention.sliding_window 64" in log, "and the refusal names the key")
+    window = os.path.join(work, "window0.gguf")
+    write_gguf(window, dict(kvs, **{"llama.attention.sliding_window": 0}), ts)
+    rc5, log = convert(window, out5)
+    check(rc5 == 0 and os.path.isfile(out5), "a file that states 0 converts (rc %d)" % rc5)
+    if rc5 == 0 and os.path.isfile(out):
+        rc, txt = tool("--same-planes", out, out5)
+        print(txt, end="")
+        check(rc == 0, "to the same planes")
+    else:
+        print(log[-6000:])
+
+    # 5. a rule naming another file is refused, nothing written
     other = os.path.join(work, "other.gguf")
     mk.model(other, EVERY, EVERY_EMBD)
     out3 = os.path.join(work, "wrong.rad")

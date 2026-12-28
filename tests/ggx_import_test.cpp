@@ -306,7 +306,7 @@ void qwen4_names(const RadQuantizerInfo* q, const std::string& base, std::mt1993
     add(0, "blk.0.ffn_gate_exps.weight", q4k, 2, 3);
     add(1, "blk.0.ffn_up_exps.weight", q4k, 2, 3);
     add(1, "blk.0.ffn_down_exps.weight", q5k, 2, 3);
-    add(1, "blk.2.hc_attn_down_inject.weight", q5k, 10, 0);     /* the head's stays whole */
+    add(1, "blk.2.hc_attn_down_inject.weight", q5k, 10, 0);     /* the MTP head's, cut like the trunk's */
     add(1, "blk.2.attn_q.weight", q5k, 3, 0);
     add(1, "per_layer_token_embd.weight", q8, 6, 0);
     add(1, "output.weight", q5k, 4, 0);
@@ -348,6 +348,8 @@ void qwen4_names(const RadQuantizerInfo* q, const std::string& base, std::mt1993
         { "blk.0.ffn_gate_up_exps.1.weight", q4k, 4, cat({ rows_of(gate, q4k, 2, 2), rows_of(up, q4k, 2, 2) }) },
         { "blk.0.ffn_down_exps.2.weight", q5k, 2, rows_of("blk.0.ffn_down_exps.weight", q5k, 4, 2) },
         { "blk.2.hc_attn_down_inject.weight", q5k, 10, blocks["blk.2.hc_attn_down_inject.weight"] },
+        { "blk.2.hc_attn_down.weight", q5k, 6, rows_of("blk.2.hc_attn_down_inject.weight", q5k, 0, 6) },
+        { "blk.2.hc_attn_inject.weight", q5k, 4, rows_of("blk.2.hc_attn_down_inject.weight", q5k, 6, 4) },
         { "blk.2.attn_qg.weight", q5k, 3, blocks["blk.2.attn_q.weight"] },
         { "blk.1.ple_ngram.weight", q8, 6, blocks["per_layer_token_embd.weight"] },
         { "mtp.draft_head.weight", q5k, 4, blocks["output.weight"] },
@@ -402,6 +404,52 @@ void qwen4_names(const RadQuantizerInfo* q, const std::string& base, std::mt1993
     std::remove(path[0].c_str());
 }
 
+/* A llama file's q and k: 2 heads of 4 rows and 1 of 4, whose rows the converter hands over in the
+ * release's rotary order. llama.cpp's converter writes a head's rows a0 a1 b0 b1 (the halves a and b
+ * of its rotary pairs) as a0 b0 a1 b1, so the release's rows are the file's 0 2 1 3; written out here,
+ * not computed. */
+void llama_names(const RadQuantizerInfo* q, const std::string& base, std::mt19937& rng) {
+    const int64_t C = 512;
+    const PlaneKind* q5k = kind_named("q5_K");
+    const size_t rb = (size_t)(C / q5k->block) * q5k->block_bytes;
+    auto picked = [&](const std::vector<uint8_t>& b, std::initializer_list<int> rows) {
+        std::vector<uint8_t> o;
+        for (int r : rows) o.insert(o.end(), b.begin() + (long)((size_t)r * rb), b.begin() + (long)((size_t)(r + 1) * rb));
+        return o;
+    };
+    std::vector<WTensor> ts;
+    auto add = [&](const char* name, int64_t rows) {
+        ts.push_back({ name, { (uint64_t)C, (uint64_t)rows }, (uint32_t)q5k->type, random_blocks(q5k, rows, C, rng) });
+        return ts.back().data;
+    };
+    const std::vector<uint8_t> tq = add("blk.0.attn_q.weight", 8), tk = add("blk.0.attn_k.weight", 4),
+                               tv = add("blk.0.attn_v.weight", 4);
+    const std::string path = base + "/llama.gguf";
+    CHECK(write_gguf(path, ts, 0, "llama", { { "llama.attention.head_count", 2 },
+                                             { "llama.attention.head_count_kv", 1 },
+                                             { "llama.attention.key_length", 4 } }), "wrote %s", path.c_str());
+    const std::vector<uint8_t> wq = picked(tq, { 0, 2, 1, 3, 4, 6, 5, 7 }), wk = picked(tk, { 0, 2, 1, 3 });
+    std::vector<uint8_t> all = wq;
+    all.insert(all.end(), wk.begin(), wk.end());
+    all.insert(all.end(), tv.begin(), tv.end());
+    struct Case { const char* name; int64_t rows; const std::vector<uint8_t>& want; };
+    for (const Case& c : { Case{ "blk.0.attn_qkv.weight", 16, all }, Case{ "blk.0.attn_qkv.part0.weight", 8, wq },
+                           Case{ "blk.0.attn_qkv.part1.weight", 4, wk }, Case{ "blk.0.attn_qkv.part2.weight", 4, tv },
+                           Case{ "probe.blk.0.attn_qkv.part1.weight", 4, wk } }) {
+        const std::vector<float> f = dequant(q5k, c.want, c.rows, C);
+        const Run r = run_quant(q, path.c_str(), c.name, c.rows, C, &f, 3);
+        CHECK(r.st == RAD_OK, "llama %s: status %d", c.name, r.st);
+        if (r.st != RAD_OK) continue;
+        std::vector<const uint8_t*> pl;
+        for (const auto& p : r.plane) pl.push_back(p.data());
+        CHECK(pack_planes(q5k, r.enc, pl, c.rows, C) == c.want, "llama %s: the release's row order", c.name);
+    }
+    const std::vector<float> f = dequant(q5k, tq, 8, C);      /* the file's order: not what the converter reads */
+    CHECK(run_quant(q, path.c_str(), "blk.0.attn_qkv.part0.weight", 8, C, &f, 8).st == RAD_E_FORMAT,
+          "a llama q in the file's order is refused");
+    std::remove(path.c_str());
+}
+
 /* ---------------------------------------------------------------- the unit test */
 
 int unit(const char* plugin) {
@@ -443,8 +491,7 @@ int unit(const char* plugin) {
     /* One tensor of every type with planes here, named t.<type>.weight. */
     static const char* const kStock[] = { "q4_0", "q4_1", "q5_0", "q5_1", "q8_0", "q2_K", "q3_K", "q4_K",
                                           "q5_K", "q6_K", "iq4_nl", "iq4_xs", "iq2_xxs", "iq2_xs",
-                                          "iq2_s", "iq3_xxs", "iq3_s", "iq1_s", "iq1_m" };
-    static const char* const kPackOnly[] = { "q2_0", "q1_0" };
+                                          "iq2_s", "iq3_xxs", "iq3_s", "iq1_s", "iq1_m", "q1_0", "q2_0" };
     std::vector<WTensor> ts;
     std::map<std::string, std::vector<uint8_t>> blocks;
     auto add = [&](const std::string& name, const PlaneKind* pk, int64_t rows) {
@@ -457,11 +504,6 @@ int unit(const char* plugin) {
         ts.push_back(std::move(t));
     };
     for (const char* n : kStock) {
-        const PlaneKind* pk = kind_named(n);
-        CHECK(pk != nullptr, "the pack's libquant has planes for %s", n);
-        if (pk) add(std::string("t.") + n + ".weight", pk, R);
-    }
-    for (const char* n : kPackOnly) {
         const PlaneKind* pk = kind_named(n);
         CHECK(pk != nullptr, "the pack's libquant has planes for %s", n);
         if (pk) add(std::string("t.") + n + ".weight", pk, R);
@@ -517,12 +559,6 @@ int unit(const char* plugin) {
         const Run bad = run_quant(q, path.c_str(), name.c_str(), R, C, &g, R);
         CHECK(bad.st == RAD_E_FORMAT, "%s: a differing f32 is refused (status %d)", n, bad.st);
     }
-    /* q2_0 and q1_0: planes here, no dequantiser in stock, so declined. */
-    for (const char* n : kPackOnly) {
-        const std::string name = std::string("t.") + n + ".weight";
-        const Run r = run_quant(q, path.c_str(), name.c_str(), R, C, nullptr, R);
-        CHECK(r.st == RAD_E_UNSUPPORTED, "%s is declined (status %d)", n, r.st);
-    }
 
     /* gguf_exact's names. */
     auto joined = [&](std::initializer_list<const char*> names) {
@@ -546,6 +582,7 @@ int unit(const char* plugin) {
         { "probe.l0.attn_output", q6k, 4, blocks["blk.0.attn_output.weight"] },
         { "probe.token_embd", q6k, 7, blocks["token_embd.weight"] },
         { "token_embd.weight", q6k, 7, blocks["token_embd.weight"] },
+        { "model.embed_tokens.weight", q6k, 7, blocks["token_embd.weight"] },
         { "output.weight", q6k, 7, blocks["token_embd.weight"] },   /* a tied head */
     };
     for (const Case& c : cases) {
@@ -607,6 +644,7 @@ int unit(const char* plugin) {
         std::remove(junk.c_str());
     }
     std::remove(path.c_str());
+    llama_names(q, base, rng);
     qwen4_names(q, base, rng, false);
     qwen4_names(q, base, rng, true);
     rmdir(dir);

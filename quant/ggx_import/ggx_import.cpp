@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  * Copyright 2026 Erik Andersen
  *
- * Stock rad-convert writes a GGUF tensor's blocks as their planes by itself for five block types
- * (q8_0, q4_K, q6_K, q5_1, iq2_xxs; core/format/checkpoint.cpp, ggml_plane_encoding). Every other
+ * Stock rad-convert writes a GGUF tensor's blocks as their planes by itself for six block types
+ * (q8_0, q4_K, q5_K, q6_K, q5_1, iq2_xxs; core/format/checkpoint.cpp, ggml_plane_encoding). Every other
  * type reaches a container only through a recipe rule, and a rule that quantises starts from the
  * dequantised f32, so the blocks would be chosen a second time. This quantiser is a rule that
  * chooses nothing:
@@ -35,15 +35,14 @@
  *   - a tensor that is not block-coded (f32, f16, bf16, the integer types), and any 1-d tensor;
  *   - a joined weight whose tensors are of different block types (gguf_exact asks about and
  *     declares those part by part, each part one tensor; it never asks about the joined name);
- *   - q2_0 and q1_0: the pack has their planes, but stock 2.13.0 has no dequantiser for them
- *     (libquant/lq_ggml_dequant.cpp), so the converter fails reading the weight before any
- *     quantiser is called (core/format/quantise.cpp). Said once on stderr.
+ *   - tq1_0, tq2_0, mxfp4 and nvfp4, for which the pack has no planes.
  *
  * Refused, by name: a missing or unreadable `src`, a split named by another part than its first or
  * with a part missing beside it, and a tensor whose shape is not the weight's.
  *
  * The types written: q4_0 q4_1 q5_0 q5_1 q8_0 q2_K q3_K q4_K q5_K q6_K iq4_nl iq4_xs iq2_xxs
- * iq2_xs iq2_s iq3_xxs iq3_s iq1_s iq1_m.
+ * iq2_xs iq2_s iq3_xxs iq3_s iq1_s iq1_m q1_0 q2_0 (the pack's plane table, all of which stock
+ * 2.14.0 can dequantise and so hand to a quantiser).
  */
 #include "ggx_gguf.h"
 #include "ggx_names.h"
@@ -55,6 +54,7 @@
 #include "rad_plugin.h"
 #include "rad_quant.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -81,7 +81,6 @@ struct Source {
 
 std::mutex g_mu;
 std::vector<std::pair<std::string, std::unique_ptr<Source>>> g_sources;
-bool g_said_undecodable = false;
 
 const Source* source_of(const char* path) {
     std::lock_guard<std::mutex> lock(g_mu);
@@ -96,22 +95,6 @@ const Source* source_of(const char* path) {
 int refuse(const RadQuantWeight* w, int st, const std::string& msg) {
     std::fprintf(stderr, "ggx: %s: %s\n", w && w->name ? w->name : "(weight)", msg.c_str());
     return st;
-}
-
-/* Whether stock 2.13.0's converter can hand the type to a quantiser at all: its dequantiser list
- * (libquant/lq_ggml_dequant.cpp, kDequant). The pack's own list is longer. */
-bool stock_decodes(uint32_t t) {
-    using namespace lq::ggml;
-    switch (t) {
-        case GGML_TYPE_Q4_0: case GGML_TYPE_Q4_1: case GGML_TYPE_Q5_0: case GGML_TYPE_Q5_1:
-        case GGML_TYPE_Q8_0: case GGML_TYPE_Q2_K: case GGML_TYPE_Q3_K: case GGML_TYPE_Q4_K:
-        case GGML_TYPE_Q5_K: case GGML_TYPE_Q6_K: case GGML_TYPE_IQ4_NL: case GGML_TYPE_IQ4_XS:
-        case GGML_TYPE_IQ2_XXS: case GGML_TYPE_IQ2_XS: case GGML_TYPE_IQ2_S:
-        case GGML_TYPE_IQ3_XXS: case GGML_TYPE_IQ3_S: case GGML_TYPE_IQ1_S: case GGML_TYPE_IQ1_M:
-            return true;
-        default:
-            return false;
-    }
 }
 
 /* ---------------------------------------------------------------- a weight's tensors */
@@ -140,16 +123,7 @@ int pieces_of(const RadParam* o, int n_o, const RadQuantWeight* w, Pieces* p) {
         if (x.t->type != type || x.t->dims.size() < 2) return RAD_E_UNSUPPORTED;
     p->kind = lq::ggml::plane_kind(type);
     if (!p->kind) return RAD_E_UNSUPPORTED;   /* f32, f16, bf16: read as they are */
-    if (!stock_decodes(type) || !lq::ggml::dequant_of(type)) {
-        std::lock_guard<std::mutex> lock(g_mu);
-        if (!g_said_undecodable) {
-            g_said_undecodable = true;
-            std::fprintf(stderr, "ggx: %s is GGUF %s, which stock rad-convert cannot dequantise and so "
-                                 "cannot hand to a quantiser; ggx leaves such tensors alone\n",
-                         w->name, p->kind->name);
-        }
-        return RAD_E_UNSUPPORTED;
-    }
+    if (!lq::ggml::dequant_of(type)) return RAD_E_UNSUPPORTED;
 
     int64_t rows = 0;
     for (const ggx::Rows& x : p->m.rows) {
@@ -249,8 +223,7 @@ int ggx_quantize(const RadParam* o, int n_o, const RadQuantWeight* w, float* src
 #endif
         for (int64_t r = 0; r < rows; ++r) {
             const int64_t lr = row0 + r;
-            size_t k = 0;
-            while (lr >= first[k + 1]) ++k;
+            const size_t k = (size_t)(std::upper_bound(first.begin(), first.end(), lr) - first.begin()) - 1;
             const uint8_t* blocks = from[k].t->data + (from[k].first + lr - first[k]) * p.row_bytes;
             if (move) {
                 for (size_t j = 0; j < p.m.from.size(); ++j)
@@ -331,7 +304,7 @@ const RadQuantizerInfo kQuant[] = {
     { "ggx",
       "the radiance-gguf pack's importer: a GGUF tensor's own blocks as their planes, exactly "
       "(q4_0 q4_1 q5_0 q5_1 q8_0 q2_K q3_K q4_K q5_K q6_K iq4_nl iq4_xs iq2_xxs iq2_xs iq2_s "
-      "iq3_xxs iq3_s iq1_s iq1_m); nothing is quantised, the f32 handed over is a check",
+      "iq3_xxs iq3_s iq1_s iq1_m q1_0 q2_0); nothing is quantised, the f32 handed over is a check",
       kOptions, (int)(sizeof kOptions / sizeof kOptions[0]),
       ggx_encoding, ggx_row_block, ggx_quantize, nullptr },
 };

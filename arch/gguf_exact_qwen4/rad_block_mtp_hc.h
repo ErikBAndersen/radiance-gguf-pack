@@ -121,10 +121,6 @@ struct MtpHcBlock {
     struct Src {
         const char* fc_hidden          = nullptr;
         const char* fc_embedding       = nullptr;
-        /* Or llama.cpp's one entry matrix, `nextn.eh_proj` [n_embd, 2 * n_embd]: its columns
-         * [0, n_embd) are fc_embedding and [n_embd, 2 n_embd) fc_hidden (conversion/qwen4exp.py
-         * concatenates them in that order along K). Each half is mapped as its own weight. */
-        const char* fc_eh              = nullptr;
         const char* pre_norm_hidden    = nullptr;
         const char* pre_norm_embedding = nullptr;
         HyperConn::Src    hc_attn{}, hc_mlp{}, hc_mix{};
@@ -215,8 +211,7 @@ inline int MtpHcBlock::declare(RadBuilder* b, Names& nm, const Geom& geom, int l
     rows = g.max_tok; depth = draft_depth;
     /* The pre-fc norm over the wide stream is grouped, one rsqrt per sub-stream, like every gated
      * residual here. A flat norm (ngroup = 1) fits the same [hc*n] gain and passes per-op checks,
-     * but empirically degrades MTP acceptance across prompts (issue #1469: e.g. 63.6% -> 55.2%
-     * overall on qwen3.8-next-flash-iqr-v4, 61.1% -> 38.1% on JSON, -21..27% decode on 2.11.0). */
+     * but degrades MTP acceptance because each sub-stream must be normalised independently. */
     ngroup = hc.hc;
     if (rows <= 0 || !w_tok || !w_lm || hc.hc <= 1) return RAD_E_INVAL;
     if (!w.src || !w.hin || !w.hw || !w.e || !w.hout) return RAD_E_INVAL;
@@ -230,19 +225,8 @@ inline int MtpHcBlock::declare(RadBuilder* b, Names& nm, const Geom& geom, int l
     const char* nfe = nm.f("mtp.fc_embedding.weight");
     RAD_ARCH_TRY(map_copy(b, nph, src.pre_norm_hidden));
     RAD_ARCH_TRY(map_copy(b, npe, src.pre_norm_embedding));
-    if (src.fc_eh) {
-        for (int half = 0; half < 2; ++half) {
-            RadNameMap mp = map_base(half ? nfh : nfe, RAD_MAP_COLS);
-            mp.n_src = 1;
-            mp.src[0] = src.fc_eh;
-            mp.src_index[0] = half * g.n_embd;
-            mp.src_rows[0] = g.n_embd;
-            RAD_ARCH_TRY(rad_decl_name_map(b, &mp));
-        }
-    } else {
-        RAD_ARCH_TRY(map_copy(b, nfh, src.fc_hidden));
-        RAD_ARCH_TRY(map_copy(b, nfe, src.fc_embedding));
-    }
+    RAD_ARCH_TRY(map_copy(b, nfh, src.fc_hidden));
+    RAD_ARCH_TRY(map_copy(b, nfe, src.fc_embedding));
     /* The entry matrices are bf16 or E4M3 rows with a per-group scale (OPS.md's `fc` on
      * mtp_enter), declared over all planes at the codes' dtype; both must match. */
     const uint32_t fdt = weight_codes_dtype(b, nfh, RAD_BF16);

@@ -15,6 +15,7 @@
  *   probe.l<N>.<part>                     blk.<N>.<part>.weight           plugin asks about a tensor
  *   probe.<tensor>                        <tensor>.weight                 through a map of its own)
  *   probe.<name>.weight                   what <name>.weight resolves to
+ *   model.embed_tokens.weight             token_embd.weight (gguf_exact's token table of a llama file)
  *   output.weight                         token_embd.weight, in a file with no output.weight
  *   mtp.draft_head.weight                 output.weight (the 2-bit draft head a recipe may make)
  *   blk.<N>.attn_qkv.weight               attn_q | attn_k | attn_v of the layer, row-joined
@@ -29,9 +30,16 @@
  *   blk.<N>.ple_ngram.weight              per_layer_token_embd.weight
  *   blk.<N>.ssm_tiled_out.weight          ssm_out in the file's own column order (below)
  *
+ * llama. Stock rad-convert (since 2.14.0) presents a llama file as the release's
+ * (core/format/checkpoint.cpp, llama_cpp_layouts): under its names, which only the plugin's name
+ * maps see, and with the rows of attn_q and attn_k back in the release's rotary order. llama.cpp's
+ * converter interleaves each head's two halves, so row h*hd + i*hd/2 + j of the weight is row
+ * h*hd + 2j + i of the file, and the same rows are named here.
+ *
  * qwen4exp. Stock rad-convert presents this architecture's trunk in the release's layout
  * (core/format/checkpoint.cpp, qwen4exp_layouts), and the same rows are named here: what newer
- * files fuse is cut apart (attn_qkv_gate, ssm_beta_alpha, hc_{attn,ffn}_down_inject), and the delta
+ * files fuse is cut apart (attn_qkv_gate, ssm_beta_alpha, hc_{attn,ffn}_down_inject, the last in
+ * the MTP block behind the trunk too), and the delta
  * net's value heads, which llama.cpp stores tiled over the key heads, are grouped by key head: the
  * value rows of attn_qkv, attn_gate, ssm_conv1d, ssm_alpha and ssm_beta, and the columns of
  * ssm_out. Where a block of ssm_out spans two heads its columns cannot move: ssm_out.weight then
@@ -72,6 +80,8 @@ inline int64_t type_block(uint32_t t) {
     switch (t) {
         case 0: case 1: case 24: case 25: case 26: case 27: case 28: case 30: return 1;
         case 2: case 3: case 6: case 7: case 8: case 9: case 20: case 39: return 32;
+        case 41: return 128;                 /* q1_0 */
+        case 42: return 64;                  /* q2_0 */
         default: return 256;
     }
 }
@@ -102,6 +112,7 @@ inline bool layer_name(const std::string& s, const char* lead, long long* n, std
 struct Qwen4 {
     bool    on = false;
     int64_t trunk = 0;                       /* layers below this are in the release's layout */
+    int64_t mtp = 0;                         /* blocks behind them; of one, the connections are cut */
     int64_t hk = 0, hv = 0, inner = 0, low_rank = 0;
     bool    regroup() const { return hk > 0 && hv > hk && hv % hk == 0 && inner > 0 && inner % hv == 0; }
     /* The file's head at the grouped order's head g. */
@@ -113,12 +124,25 @@ inline Qwen4 qwen4_of(const GgufFile& f) {
     q.on = true;
     uint64_t v = 0;
     if (f.get("qwen4exp.block_count", &v)) q.trunk = (int64_t)v;
-    if (f.get("qwen4exp.nextn_predict_layers", &v)) q.trunk -= (int64_t)v;
+    if (f.get("qwen4exp.nextn_predict_layers", &v)) q.trunk -= q.mtp = (int64_t)v;
     if (f.get("qwen4exp.ssm.group_count", &v)) q.hk = (int64_t)v;
     if (f.get("qwen4exp.ssm.time_step_rank", &v)) q.hv = (int64_t)v;
     if (f.get("qwen4exp.ssm.inner_size", &v)) q.inner = (int64_t)v;
     if (f.get("qwen4exp.hyper_connection.low_rank", &v)) q.low_rank = (int64_t)v;
     return q;
+}
+
+/* The width of a llama file's attention heads and their count in tensor blk.<n>.<part>.weight, for
+ * the two parts whose rows the reader puts back in the release's order; 0 for any other. */
+inline int64_t llama_heads(const GgufFile& f, const std::string& part, int64_t* hd) {
+    if (f.architecture() != "llama" || (part != "attn_q" && part != "attn_k")) return 0;
+    uint64_t heads = 0, kv = 0, width = 0, embd = 0;
+    if (!f.get("llama.attention.head_count", &heads) || !heads) return 0;
+    if (!f.get("llama.attention.head_count_kv", &kv) || !kv) kv = heads;
+    if (!f.get("llama.attention.key_length", &width) || !width)
+        width = f.get("llama.embedding_length", &embd) ? embd / heads : 0;
+    *hd = (int64_t)width;
+    return width && width % 2 == 0 ? (int64_t)(part == "attn_q" ? heads : kv) : 0;
 }
 
 /* The rows of tensor blk.<n>.<part>.weight as stock rad-convert presents it; false when the file
@@ -129,7 +153,7 @@ inline bool layer_rows(const GgufFile& f, const Qwen4& q, long long n, const std
     const bool trunk = q.on && n < q.trunk;
     const GgufTensor* t = f.find(lead + part + ".weight");
     int64_t first = 0, count = t ? t->rows() : 0;
-    if (!t && trunk) {
+    if (!t && (trunk || (q.on && q.mtp == 1 && n == q.trunk && starts_with(part, "hc_")))) {
         struct Cut { const char* part; const char* fused; int64_t at; bool second; };
         const Cut cuts[] = {
             { "attn_qkv", "attn_qkv_gate", -q.inner, false }, { "attn_gate", "attn_qkv_gate", -q.inner, true },
@@ -154,6 +178,14 @@ inline bool layer_rows(const GgufFile& f, const Qwen4& q, long long n, const std
     if (trunk && q.regroup() && f.find(lead + "ssm_out.weight")) {
         if (part == "attn_qkv" || part == "attn_gate" || part == "ssm_conv1d") vals = q.inner;
         else if (part == "ssm_alpha" || part == "ssm_beta") vals = q.hv;
+    }
+    int64_t hd = 0;
+    if (const int64_t heads = llama_heads(f, part, &hd)) {
+        if (count != heads * hd) return false;
+        for (int64_t h = 0; h < heads; ++h)
+            for (int64_t i = 0; i < 2; ++i)
+                for (int64_t j = 0; j < hd / 2; ++j) out->push_back({ t, h * hd + 2 * j + i, 1 });
+        return true;
     }
     if (vals > count) return false;
     if (count > vals) out->push_back({ t, first, count - vals });
@@ -193,7 +225,8 @@ inline Made resolve(const GgufFile& f, const std::string& name) {
         return m;
     }
     if (!layer_name(name, "blk.", &n, &rest) || !ends_with(rest, ".weight")) {
-        const std::string at = name == "mtp.draft_head.weight" ? "output.weight" : name;
+        const std::string at = name == "mtp.draft_head.weight" ? "output.weight"
+                             : name == "model.embed_tokens.weight" ? "token_embd.weight" : name;
         whole(at);
         if (m.rows.empty() && at == "output.weight") whole("token_embd.weight");
         return m;

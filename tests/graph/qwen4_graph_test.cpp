@@ -421,10 +421,10 @@ TEST(a_qwen4exp_gguf_serves_its_llama_cpp_blocks_as_stored) {
 }
 
 /* The MTP block of llama.cpp's Qwen4 GGUF (blk.<n_layer>, Q4_0 in the Q4_K_M and Q5_K_M files) as the
- * draft head, when the reader spells mtp_num_hidden_layers and the deployment speculates:
- *   - the entry's two matrices are columns [0, n_embd) and [n_embd, 2 n_embd) of nextn.eh_proj
- *     (fc_embedding, then fc_hidden), its norms nextn.enorm and nextn.hnorm;
- *   - the head's connections are rows of its hc_*_down_inject like a trunk layer's, its mixer
+ * draft head, when the reader states qwen4exp.mtp_num_hidden_layers and the deployment speculates:
+ *   - the entry's two matrices are the ones stock's reader cuts from nextn.eh_proj
+ *     (nextn.fc_embedding, nextn.fc_hidden), its norms nextn.enorm and nextn.hnorm;
+ *   - the head's connections are the two the reader cuts from each hc_*_down_inject, its mixer
  *     nextn.hc_head_*, its attention and indexer the full-attention layer's spellings;
  *   - its projections and experts are read as stored: gemm_nt_ggml and moe_gemm_ggml at q4_0.
  * A decode step lints clean. */
@@ -510,13 +510,15 @@ TEST(a_qwen4exp_gguf_serves_its_mtp_block_as_the_draft_head) {
         if (!rows.empty()) CHECK(m->src_rows == rows);
     };
     /* The entry. */
-    map_is("mtp.fc_embedding.weight", RAD_MAP_COLS, { "blk.4.nextn.eh_proj.weight" }, { 0 }, { 2048 });
-    map_is("mtp.fc_hidden.weight", RAD_MAP_COLS, { "blk.4.nextn.eh_proj.weight" }, { 2048 }, { 2048 });
+    map_is("mtp.fc_embedding.weight", RAD_MAP_COPY, { "blk.4.nextn.fc_embedding.weight" });
+    map_is("mtp.fc_hidden.weight", RAD_MAP_COPY, { "blk.4.nextn.fc_hidden.weight" });
     map_is("mtp.pre_fc_norm_hidden.weight", RAD_MAP_COPY, { "blk.4.nextn.hnorm.weight" });
     map_is("mtp.pre_fc_norm_embedding.weight", RAD_MAP_COPY, { "blk.4.nextn.enorm.weight" });
     /* The connections and the mixer. */
-    map_is("mtp.attn_hc_down_inject.weight", RAD_MAP_COPY, { "blk.4.hc_attn_down_inject.weight" });
-    map_is("mtp.ffn_hc_down_inject.weight", RAD_MAP_COPY, { "blk.4.hc_ffn_down_inject.weight" });
+    map_is("mtp.attn_hc_down.weight", RAD_MAP_COPY, { "blk.4.hc_attn_down.weight" });
+    map_is("mtp.attn_hc_inject.weight", RAD_MAP_COPY, { "blk.4.hc_attn_inject.weight" });
+    map_is("mtp.ffn_hc_down.weight", RAD_MAP_COPY, { "blk.4.hc_ffn_down.weight" });
+    map_is("mtp.ffn_hc_inject.weight", RAD_MAP_COPY, { "blk.4.hc_ffn_inject.weight" });
     map_is("mtp.attn_hc_up.weight", RAD_MAP_COPY, { "blk.4.hc_attn_up.weight" });
     map_is("mtp.output_hc_down.weight", RAD_MAP_COPY, { "blk.4.nextn.hc_head_down.weight" });
     map_is("mtp.output_hc_up.weight", RAD_MAP_COPY, { "blk.4.nextn.hc_head_up.weight" });
@@ -1263,10 +1265,11 @@ TEST(a_qwen4exp_drafter_reads_a_gguf_table_as_stored_and_reranks_only_a_head_it_
     }
 }
 
-/* Unsloth's Qwen4-35B-A3B UD-Q4_K_XL (41 blocks, the last the MTP head's) as stock 2.13.0's
+/* Unsloth's Qwen4-35B-A3B UD-Q4_K_XL (41 blocks, the last the MTP head's) as stock 2.14.0's
  * rad-convert presents it with the pack's recipe: every encoding is the one `rad-convert --plan-only`
- * answered for the real file. Nothing is fused in the trunk (the reader cuts it), while the head's
- * connections keep their [down|inject] whole. */
+ * answered for the real file on 2.13.0. Nothing is fused, in the trunk or in the head (the reader
+ * cuts both). A container of the pack's 2.13.0 release holds the head's connections with their
+ * [down|inject] whole; it is served from the one matrix's two runs of rows. */
 TEST(qwen4_35b_a3b_ud_q4_k_xl_as_stock_converts_it_lints_clean) {
     static const char* keys[] = {
         "gguf_source", "hc_count", "hc_lowrank", "full_attention_interval",
@@ -1317,12 +1320,17 @@ TEST(qwen4_35b_a3b_ud_q4_k_xl_as_stock_converts_it_lints_clean) {
     const RadEncoding q8 = encoding_of(GGML_TYPE_Q8_0), q6 = encoding_of(GGML_TYPE_Q6_K),
                       q5 = encoding_of(GGML_TYPE_Q5_K), q4 = encoding_of(GGML_TYPE_Q4_K),
                       nl = encoding_of(GGML_TYPE_IQ4_NL), bf = rad_enc_plain(RAD_BF16);
-    for (const int spec : { 0, 2 }) {
+    struct Form { int spec; bool whole; };
+    for (const auto& [spec, whole] : { Form{ 0, false }, Form{ 2, false }, Form{ 2, true } }) {
         RadBuilder b;
         b.encs_after_map = true;     /* a GGUF is asked through the name maps */
+        if (whole)
+            for (const char* n : { "mtp.attn_hc_down_inject.weight", "mtp.ffn_hc_down_inject.weight" }) {
+                RecMap held;
+                held.declared = n;
+                b.maps.push_back(held);
+            }
         auto put = [&](const std::string& k, const RadEncoding& e) { b.encs.push_back({ k, e }); };
-        put("blk.40.hc_attn_down_inject", bf);
-        put("blk.40.hc_ffn_down_inject", bf);
         put("_hc_down", bf); put("_hc_inject", bf); put("_hc_up", bf);
         put("mtp.fc_", bf);  put("ssm_ab", bf);     put("ple_", bf);   put("qsa_qk", bf);
         for (int l = 0; l < 41; ++l) {
@@ -1364,8 +1372,14 @@ TEST(qwen4_35b_a3b_ud_q4_k_xl_as_stock_converts_it_lints_clean) {
         CHECK_EQ(count_op(b, "unit_transpose"), 0);
 
         const RecWeight* di = find_w(b, "mtp.attn_hc_down_inject.weight");
-        CHECK_EQ(di != nullptr, spec > 0);
+        CHECK_EQ(di != nullptr, whole);
         if (di) CHECK_EQ(di->d.shape[0], (int64_t)260);
+        const RecWeight *dn = find_w(b, "mtp.attn_hc_down.weight"), *in = find_w(b, "mtp.attn_hc_inject.weight");
+        CHECK_EQ(dn != nullptr && in != nullptr, spec > 0 && !whole);
+        if (dn && in) {
+            CHECK_EQ(dn->d.shape[0], (int64_t)256);
+            CHECK_EQ(in->d.shape[0], (int64_t)4);
+        }
         const auto dec = kit(b, { 1, 1, 1, 1 }, {});
         const auto pre = kit(b, {}, { 32, 32 });
         const auto mix = kit(b, { 1, 1 }, { 6 }, 12);
@@ -1373,7 +1387,7 @@ TEST(qwen4_35b_a3b_ud_q4_k_xl_as_stock_converts_it_lints_clean) {
         auto check = [&](const std::vector<const Kit*>& passes) {
             const auto v = run_passes(b, gguf_exact_qwen4::step, passes);
             CHECK_PASSES(b, v);
-            /* The head's fused matrix is issued as its two runs of rows. */
+            /* A fused matrix is issued as its two runs of rows. */
             for (const auto& c : v)
                 for (const RecIssue& is : c->issues)
                     for (const RadOperand& od : is.opd) {
@@ -1393,7 +1407,7 @@ TEST(qwen4_35b_a3b_ud_q4_k_xl_as_stock_converts_it_lints_clean) {
             const auto r2 = round_pass(b, 2, 2);      /* round 1 rides on the history pass */
             check({ ver.get(), his.get(), r2.get() });
         }
-        CHECK_EQ(down > 0 && inject > 0, spec > 0);
+        CHECK_EQ(down > 0 && inject > 0, whole);
     }
 }
 
