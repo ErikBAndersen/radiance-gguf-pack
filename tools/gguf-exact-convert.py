@@ -27,6 +27,11 @@ adding what stock rad-convert does not take from the file itself:
     q2_0, tq1_0, tq2_0, mxfp4: stock rad-convert cannot read them; f16, which no rule here keeps).
     --importer always uses the rule for every file, never refuses the file instead.
   * A split GGUF: name its first part; the others are read beside it.
+  * Four stated dimensions. llama-quantize and gguf-split since llama.cpp 70c67e1cf (15 December
+    2026) state every tensor's dimensions as four, a vector as [n, 1, 1, 1], where older ones left
+    the trailing 1s out. Stock rad-convert 2.13.0 takes the 1s for dimensions and refuses the
+    shapes, so such a file is copied beside OUT with the tensor table the older ones write (the
+    data as it is), converted from there, and the copy removed.
   * Qwen4 (qwen4exp, Qwen4-35B-A3B and its fine-tunes): the MTP block's count, which stock takes
     only from config.json (--no-mtp leaves the block out); --max-ctx 262144 unless you give one
     (the file's 1M context sizes a plane no card holds); and the bf16 casts of the few matrices the
@@ -92,9 +97,12 @@ class GgufError(Exception):
     pass
 
 
-def read_gguf(path, want_tensor=None):
+def read_gguf(path, want_tensor=None, raw=None):
     """The header of a GGUF file: (kv dict, [(name, dims, type, offset)], data_start, tensor bytes
-    of `want_tensor` as f32 list or None). Arrays of strings are kept as lists; tokens are read."""
+    of `want_tensor` as f32 list or None). Arrays of strings are kept as lists; tokens are read.
+    Of a tensor stated at four dimensions the trailing 1s are left out (a file's own [n, 1] is kept);
+    `raw`, a dict when given, gets "units": how many tensors had any, "at": where the tensor table
+    starts, "table": its bytes without them."""
     with open(path, "rb") as f:
         def rd(n):
             b = f.read(n)
@@ -135,14 +143,21 @@ def read_gguf(path, want_tensor=None):
         for _ in range(n_kv):
             k = string()
             kv[k] = value(u32())
-        tensors = []
+        tensors, at, table, units = [], f.tell(), [], 0
         for _ in range(n_t):
-            name = string()
+            name = rd(u64())
             nd = u32()
             dims = [u64() for _ in range(nd)]
+            while nd == 4 and len(dims) > 1 and dims[-1] == 1:
+                dims.pop()
+            units += len(dims) != nd
             t = u32()
             off = u64()
-            tensors.append((name, dims, t, off))
+            tensors.append((name.decode("utf-8", "replace"), dims, t, off))
+            table.append(struct.pack("<Q", len(name)) + name + struct.pack("<I%dQIQ" % len(dims),
+                                                                           len(dims), *dims, t, off))
+        if raw is not None:
+            raw.update(units=units, at=at, table=b"".join(table))
         align = int(kv.get("general.alignment", 32))
         pos = f.tell()
         data = (pos + align - 1) // align * align
@@ -154,6 +169,18 @@ def read_gguf(path, want_tensor=None):
                 f.seek(data + off)
                 want = list(struct.unpack("<%df" % dims[0], rd(4 * dims[0])))
         return kv, tensors, data, want
+
+
+def copy_own_dims(src, dst):
+    """A copy of the GGUF `src` at `dst` whose tensors state their own dimensions, not four: the same
+    keys, tensors and data, the data section moved up by what the tensor table lost."""
+    raw = {}
+    kv, _, data, _ = read_gguf(src, raw=raw)
+    with open(src, "rb") as f, open(dst, "wb") as g:
+        g.write(f.read(raw["at"]) + raw["table"])
+        g.write(b"\0" * (-g.tell() % int(kv.get("general.alignment", 32))))
+        f.seek(data)
+        shutil.copyfileobj(f, g, 16 << 20)
 
 
 def split_parts(path, kv):
@@ -280,8 +307,12 @@ def plan(path, tokenizer=None, allow_spm_as_bpe=False, log=print, importer="auto
     the pack's `ggx` rule when a tensor needs it), always or never; `info`, a dict when given,
     gets "ggx": the block types that need the rule, sorted (empty when the rule is not used),
     "parts": the file's parts, "table": the part `table` stands for (None without one), "casts": the
-    bf16 casts ahead of the rule, "max_ctx": the context to declare at unless the caller gives one."""
-    kv, tensors, _, freqs = read_gguf(path, want_tensor="rope_freqs.weight")
+    bf16 casts ahead of the rule, "max_ctx": the context to declare at unless the caller gives one,
+    "restate": the numbers (from 0) of the parts that state four dimensions for every tensor."""
+    raw, restate = {}, []
+    kv, tensors, _, freqs = read_gguf(path, want_tensor="rope_freqs.weight", raw=raw)
+    if raw["units"]:
+        restate.append(0)
     arch = kv.get("general.architecture")
     if arch not in ARCHES:
         raise GgufError("%s: architecture %r; gguf_exact serves %s" % (path, arch, sorted(ARCHES)))
@@ -299,7 +330,9 @@ def plan(path, tokenizer=None, allow_spm_as_bpe=False, log=print, importer="auto
         if table and i == len(parts) - 1:
             if os.path.exists(p):
                 raise GgufError("%s is there, so --table has no place" % p)
-            tt = read_gguf(table)[1]
+            tt = read_gguf(table, raw=raw)[1]
+            if raw["units"]:
+                restate.append(i)
             if [t[0] for t in tt] != [TABLE]:
                 raise GgufError("%s: holds %s, not only %s" % (table, [t[0] for t in tt][:4], TABLE))
             tensors += tt
@@ -308,7 +341,14 @@ def plan(path, tokenizer=None, allow_spm_as_bpe=False, log=print, importer="auto
             raise GgufError("%s: part %d of %d is missing (%s)%s" % (
                 path, i + 1, len(parts), p, "; if the n-gram table is a file of its own, give it with --table"
                 if q4 and i == len(parts) - 1 else ""))
-        tensors += read_gguf(p)[1]
+        tensors += read_gguf(p, raw=raw)[1]
+        if raw["units"]:
+            restate.append(i)
+    if restate:
+        log("dimensions: %s states four for every tensor (llama.cpp's writer since December 2026), and stock "
+            "rad-convert 2.13.0 refuses those shapes; converting a copy that states each tensor's own, made "
+            "beside the container and removed" % ("the file" if len(parts) == 1 else "part " + ", ".join(
+                str(i + 1) for i in restate)))
     n_split = int(kv.get("split.tensors.count", len(tensors)))
     if len(parts) > 1 and len(tensors) != n_split:
         raise GgufError("%s: the parts hold %d tensors and the split says %d" % (path, len(tensors), n_split))
@@ -363,7 +403,7 @@ def plan(path, tokenizer=None, allow_spm_as_bpe=False, log=print, importer="auto
                "need it" if importer == "auto" and not q4 else "and every other block type"))
     if info is not None:
         info.update(ggx=sorted(need), parts=parts, table=parts[-1] if table else None, casts=casts,
-                    max_ctx=max_ctx, n_split=n_split)
+                    max_ctx=max_ctx, n_split=n_split, restate=restate)
 
     # Llama 3 rotary scaling.
     if freqs is not None:
@@ -467,10 +507,15 @@ def main(argv=None):
     # (core/format/recipe.cpp), so a path with one cannot be named.
     out = os.path.abspath(a.out)
     parts = [os.path.abspath(p) for p in info["parts"]]
-    work = None
-    if info["table"]:   # the table's copy as the last part, in a directory beside OUT
-        work = out + ".parts"
-        parts[-1] = os.path.join(work, os.path.basename(parts[-1]))
+    # The parts that are copied, in a directory beside OUT: the table as the last part, and every
+    # part whose dimensions are restated.
+    copies = dict((i, parts[i]) for i in info["restate"])
+    if info["table"]:
+        copies[len(parts) - 1] = os.path.abspath(a.table)
+    work, made = out + ".parts" if copies else None, []
+    if work:
+        for i in copies:
+            parts[i] = os.path.join(work, os.path.basename(parts[i]))
         if a.local:     # rad-convert looks for the parts beside the first
             gg = os.path.join(work, os.path.basename(gg))
     seen_as = gg if a.local else "/in/" + os.path.basename(gg)
@@ -493,21 +538,29 @@ def main(argv=None):
     def make_parts():
         if not work:
             return
-        need_b, free_b = os.path.getsize(a.table), shutil.disk_usage(os.path.dirname(out)).free
+        need_b = sum(os.path.getsize(p) for p in copies.values())
+        free_b = shutil.disk_usage(os.path.dirname(out)).free
         if free_b < need_b:
-            raise GgufError("the table's copy needs %d bytes beside %s and %d are free" % (need_b, out, free_b))
+            raise GgufError("the copy needs %d bytes beside %s and %d are free" % (need_b, out, free_b))
         os.makedirs(work)
-        for p in (info["parts"][:-1] if a.local else []):
-            os.symlink(os.path.abspath(p), os.path.join(work, os.path.basename(p)))
-        log("copying the table as %s" % parts[-1])
-        shutil.copyfile(a.table, parts[-1])
-        with open(parts[-1], "r+b") as f:
-            for at, b in patches:
-                f.seek(at)
-                f.write(b)
+        made.append(work)
+        for i, p in (enumerate(info["parts"]) if a.local else []):
+            if i not in copies:
+                os.symlink(os.path.abspath(p), os.path.join(work, os.path.basename(p)))
+        for i, src in sorted(copies.items()):
+            log("copying %s as %s" % (src, parts[i]))
+            if i in info["restate"]:
+                copy_own_dims(src, parts[i])
+            else:
+                shutil.copyfile(src, parts[i])
+        if info["table"]:   # in the keys, which stand before the tensor table: the offsets hold in the copy
+            with open(parts[-1], "r+b") as f:
+                for at, b in patches:
+                    f.seek(at)
+                    f.write(b)
 
     def drop_parts():
-        if work and os.path.isdir(work):
+        if made:
             for n in os.listdir(work):
                 os.unlink(os.path.join(work, n))
             os.rmdir(work)

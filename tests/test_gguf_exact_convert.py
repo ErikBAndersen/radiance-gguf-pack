@@ -132,6 +132,15 @@ class Plan(unittest.TestCase):
         with self.assertRaisesRegex(gec.GgufError, "not llama3 frequency scaling"):
             self.plan(llama_kvs(), [QK, f32_tensor("rope_freqs.weight", fr)])
 
+    def test_rope_freqs_stated_at_four_dimensions(self):
+        """llama-quantize since llama.cpp 70c67e1cf states [32, 1, 1, 1] where older ones state [32]."""
+        rf = f32_tensor("rope_freqs.weight", llama3_freqs(64, 500000.0, 32.0, 1.0, 4.0, 8192))
+        want = self.plan(llama_kvs(), [QK, rf])
+        four = [(n, d + [1] * (4 - len(d)), t, b) for n, d, t, b in (QK, rf)]
+        self.assertEqual(self.plan(llama_kvs(), four), want)
+        self.assertEqual(want["rope_scaling.rope_type"], "llama3")
+        self.assertTrue(any("states four for every tensor" in m for m in self.log))
+
     def test_no_rope_freqs_no_scaling_keys(self):
         p = self.plan(llama_kvs(), [QK])
         self.assertNotIn("rope_scaling.rope_type", p)
@@ -240,6 +249,56 @@ class Plan(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("comma", err)
 
+    def local(self, args, script):
+        """main() --local with `script` (sh) as the rad-convert it finds."""
+        bind = os.path.join(self.dir.name, "bin")
+        os.makedirs(bind)
+        with open(os.path.join(bind, "rad-convert"), "w") as f:
+            f.write("#!/bin/sh\n" + script)
+        os.chmod(os.path.join(bind, "rad-convert"), 0o755)
+        path = os.environ["PATH"]
+        os.environ["PATH"] = bind + os.pathsep + path
+        try:
+            return self.run_main(args + ["--local"])
+        finally:
+            os.environ["PATH"] = path
+
+    def test_a_file_of_four_stated_dimensions_is_converted_from_a_copy(self):
+        """What rad-convert is given: the file older tools write, byte for byte; the source is left as it
+        was and the copy is gone afterwards."""
+        rf = f32_tensor("rope_freqs.weight", llama3_freqs(64, 500000.0, 32.0, 1.0, 4.0, 8192))
+        odd = ("blk.0.odd.weight", [1, 32], 0, bytes(range(128)))     # a leading 1 is a dimension
+        ts = [QK, rf, odd]
+        four = [(n, d + [1] * (4 - len(d)), t, b) for n, d, t, b in ts]
+        own = os.path.join(self.dir.name, "own.gguf")
+        write_gguf(own, llama_kvs(), ts)
+        write_gguf(self.path, llama_kvs(), four)
+        with open(own, "rb") as f, open(self.path, "rb") as g:
+            want, before = f.read(), g.read()
+        self.assertNotEqual(want, before)
+        out = os.path.join(self.dir.name, "o.rad")
+        rc, _, err = self.local([self.path, "-o", out], "cp \"$1\" '%s'\n" % out)
+        self.assertEqual(rc, 0, err)
+        with open(out, "rb") as f, open(self.path, "rb") as g:
+            self.assertEqual(f.read(), want)
+            self.assertEqual(g.read(), before)
+        self.assertFalse(os.path.exists(out + ".parts"))
+        # a file that states its own dimensions is not copied
+        rc, cmd, _ = self.run_main([own, "-o", out, "--local", "--dry-run"])
+        self.assertIn(own, cmd)
+        self.assertNotIn(".parts", cmd)
+
+    def test_a_copy_directory_that_is_there_is_left_alone(self):
+        write_gguf(self.path, llama_kvs(), [(QK[0], QK[1] + [1, 1], QK[2], QK[3])])
+        out = os.path.join(self.dir.name, "o.rad")
+        os.makedirs(out + ".parts")
+        with open(os.path.join(out + ".parts", "theirs"), "w") as f:
+            f.write("x")
+        rc, _, err = self.local([self.path, "-o", out], "exit 0\n")
+        self.assertEqual(rc, 2)
+        self.assertIn(".parts", err)
+        self.assertTrue(os.path.exists(os.path.join(out + ".parts", "theirs")))
+
     # ---- qwen4exp and splits
     def qwen4(self, table_here=True, **more):
         """A two-part qwen4exp split: the model, then (with table_here) the n-gram table."""
@@ -293,18 +352,8 @@ class Plan(unittest.TestCase):
         gone afterwards."""
         first, table = self.qwen4(table_here=False)
         out = os.path.join(self.dir.name, "o.rad")
-        bind = os.path.join(self.dir.name, "bin")
-        os.makedirs(bind)
-        fake = os.path.join(bind, "rad-convert")
-        with open(fake, "w") as f:
-            f.write("#!/bin/sh\ncp \"$(dirname \"$1\")/q-00002-of-00002.gguf\" '%s'\n" % out)
-        os.chmod(fake, 0o755)
-        path = os.environ["PATH"]
-        os.environ["PATH"] = bind + os.pathsep + path
-        try:
-            rc, _, _ = self.run_main([first, "-o", out, "--local", "--table", table])
-        finally:
-            os.environ["PATH"] = path
+        rc, _, _ = self.local([first, "-o", out, "--table", table],
+                              "cp \"$(dirname \"$1\")/q-00002-of-00002.gguf\" '%s'\n" % out)
         self.assertEqual(rc, 0)
         kv, tensors, data, _ = gec.read_gguf(out)
         self.assertEqual((kv["split.no"], kv["split.count"], kv["split.tensors.count"]), (1, 2, 3))

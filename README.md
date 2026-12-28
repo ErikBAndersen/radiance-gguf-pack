@@ -220,6 +220,10 @@ stock `rad-convert` does not take from the file:
 - Llama 3's rotary scaling, which llama.cpp stores as the tensor `rope_freqs.weight`. The wrapper
   recovers the parameters and recomputes every entry within 1e-5; any other tensor is refused.
 - The file's sampling defaults (`general.sampling.*`), mapped to Radiance's `generation.*`.
+- Files from `llama-quantize` or `gguf-split` of 15 December 2026 or later (llama.cpp 70c67e1cf) state
+  four dimensions for every tensor, a vector as `[n, 1, 1, 1]`, and stock 2.13.0 refuses those shapes.
+  The wrapper converts a copy that states each tensor's own dimensions. The copy lies beside the
+  container while the conversion runs, so it needs the file's size in free space there.
 - The block types. Stock `rad-convert` writes q8_0, q4_K, q6_K, q5_1 and iq2_xxs tensors as their
   planes by itself. For a file with any other block type the pack's importer handles, the wrapper
   adds the recipe rule `--quant '*=ggx:src=FILE.gguf'` (see "The importer" below). Tensors of a

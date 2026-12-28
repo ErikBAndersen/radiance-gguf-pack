@@ -71,6 +71,12 @@ against llama.cpp HIP 1f48d0c2d (README source [9]):
   the same blocks, and a weight that fails it is refused by name. It reads the GGUF's header and
   tensor table itself (`ggx_gguf.h`, versions 2 and 3) and finds a weight's tensors by the names `gguf_exact` declares (`ggx_names.h`: fused
   q|k|v and gate|up, their parts, a tied head, the plugin's probes).
+- **GGUFs of a current llama.cpp.** Since 70c67e1cf (15 December 2026) `llama-quantize` and `gguf-split`
+  state four dimensions for every tensor, a vector as `[n, 1, 1, 1]`. The wrapper refused a Llama 3
+  file written so (`rope_freqs.weight is not a 1-d f32 tensor`), and stock 2.13.0 refuses the
+  shapes (seen with a llama, a Qwen4 and a Ling 3.0 file). The wrapper now reads them and hands `rad-convert` a copy that states each tensor's own
+  dimensions; the copy is removed afterwards. `ggx` reads such a file too. Llama-3.2-1B Q8_0 written
+  both ways gives the same planes in all 99 weights. On the host only; none was served.
 - `tools/gguf-exact-convert.py` adds that rule by itself when a tensor needs it (`--importer
   auto|always|never`), and no longer refuses such files. `gguf_exact`'s refusal of a tensor
   converted without the rule now names the rule.

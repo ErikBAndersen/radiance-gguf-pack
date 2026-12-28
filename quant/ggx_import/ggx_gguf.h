@@ -32,7 +32,7 @@ namespace ggx {
 
 struct GgufTensor {
     std::string           name;
-    std::vector<uint64_t> dims;      /* as the file states them: dims[0] is the row length */
+    std::vector<uint64_t> dims;      /* dims[0] is the row length; of four stated, trailing 1s are left out */
     uint32_t              type = 0;  /* the GGUF tensor-type number */
     uint64_t              offset = 0;
     const uint8_t*        data = nullptr;
@@ -150,6 +150,8 @@ public:
             t.dims.resize(nd);
             for (uint32_t d = 0; d < nd; ++d)
                 if (!u64(&t.dims[d])) return fail(why, "truncated tensor table");
+            /* llama.cpp's writer states all four since its 70c67e1cf, an expert stack as [K, N, E, 1] */
+            while (nd == 4 && t.dims.size() > 1 && t.dims.back() == 1) t.dims.pop_back();
             if (!u32(&t.type) || !u64(&t.offset)) return fail(why, "truncated tensor table");
         }
         data_start_ = (pos_ + align_ - 1) / align_ * align_;

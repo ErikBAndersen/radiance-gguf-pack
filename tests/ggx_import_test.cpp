@@ -279,8 +279,9 @@ const PlaneKind* kind_of_encoding(const RadEncoding& e) {
 /* ---------------------------------------------------------------- gguf_exact_qwen4's names */
 
 /* A two-part qwen4exp split: 2 trunk layers and the MTP head's. 2 key heads and 4 value heads of 128, so the
- * release's (grouped) heads 0 1 2 3 are the file's (tiled) heads 0 2 1 3; written out here, not computed. */
-void qwen4_names(const RadQuantizerInfo* q, const std::string& base, std::mt19937& rng) {
+ * release's (grouped) heads 0 1 2 3 are the file's (tiled) heads 0 2 1 3; written out here, not computed. With
+ * `four` every tensor states four dimensions, as llama-quantize writes them since llama.cpp 70c67e1cf. */
+void qwen4_names(const RadQuantizerInfo* q, const std::string& base, std::mt19937& rng, bool four) {
     const int64_t C = 512, DV = 128, HV = 4;
     const int64_t kFile[4] = { 0, 2, 1, 3 };
     const PlaneKind *q8 = kind_named("q8_0"), *q4k = kind_named("q4_K"), *q5k = kind_named("q5_K");
@@ -291,6 +292,7 @@ void qwen4_names(const RadQuantizerInfo* q, const std::string& base, std::mt1993
         t.name = name;
         t.dims = { (uint64_t)C, (uint64_t)rows };
         if (n3) t.dims.push_back((uint64_t)n3);
+        if (four) t.dims.resize(4, 1);
         t.type = (uint32_t)pk->type;
         t.data = random_blocks(pk, rows * (n3 ? n3 : 1), C, rng);
         blocks[name] = t.data;
@@ -313,7 +315,8 @@ void qwen4_names(const RadQuantizerInfo* q, const std::string& base, std::mt1993
                         { "qwen4exp.ssm.inner_size", (uint32_t)C }, { "qwen4exp.hyper_connection.low_rank", 6 } };
     std::string path[2];
     for (int p = 0; p < 2; ++p) {
-        path[p] = base + "/q-0000" + std::to_string(p + 1) + "-of-00002.gguf";
+        /* the plugin keeps a file it has opened: another name for the second pair */
+        path[p] = base + (four ? "/f-0000" : "/q-0000") + std::to_string(p + 1) + "-of-00002.gguf";
         Keys k = p ? Keys{} : keys;
         k.push_back({ "split.no", (uint32_t)p });
         CHECK(write_gguf(path[p], part[p], 2, "qwen4exp", k), "wrote %s", path[p].c_str());
@@ -604,7 +607,8 @@ int unit(const char* plugin) {
         std::remove(junk.c_str());
     }
     std::remove(path.c_str());
-    qwen4_names(q, base, rng);
+    qwen4_names(q, base, rng, false);
+    qwen4_names(q, base, rng, true);
     rmdir(dir);
     std::printf("ggx_import_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

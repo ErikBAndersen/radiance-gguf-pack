@@ -17,7 +17,9 @@ converter, RADIANCE_HOME the pack's plugin directory followed by stock's (a:b).
 2. The same shapes in the five types stock imports by itself, converted without the rule and with
    it (--importer never / always): the two containers must hold the same planes, weight for
    weight (ggx_import_test --same-planes).
-3. A rule whose src names another GGUF (same shapes, other blocks) must stop the conversion and
+3. The file of 1 with every tensor stated at four dimensions, as llama-quantize writes it since
+   llama.cpp 70c67e1cf, must give the container of 1, weight for weight.
+4. A rule whose src names another GGUF (same shapes, other blocks) must stop the conversion and
    leave no container.
 """
 import os
@@ -154,6 +156,7 @@ class Maker:
                            self.blocks(layer[name], rows, cols)))
         ts.append(("output_norm.weight", [N_EMBD], 0, ones))
         write_gguf(path, kvs, ts)
+        return kvs, ts
 
 
 def main():
@@ -204,7 +207,7 @@ def main():
 
     # 1. every type the importer writes
     every = os.path.join(work, "every.gguf")
-    mk.model(every, EVERY, EVERY_EMBD)
+    kvs, ts = mk.model(every, EVERY, EVERY_EMBD)
     out = os.path.join(work, "every.rad")
     rc, log = convert(every, out)
     check(rc == 0 and os.path.isfile(out), "stock rad-convert converts every.gguf with the pack (rc %d)" % rc)
@@ -246,7 +249,21 @@ def main():
     else:
         print((log_a if rc_a else log_b)[-6000:])
 
-    # 3. a rule naming another file is refused, nothing written
+    # 3. the same file with four stated dimensions
+    four = os.path.join(work, "four.gguf")
+    write_gguf(four, kvs, [(n, d + [1] * (4 - len(d)), t, b) for n, d, t, b in ts])
+    out4 = os.path.join(work, "four.rad")
+    rc4, log = convert(four, out4)
+    check(rc4 == 0 and os.path.isfile(out4), "every.gguf stated at four dimensions converts (rc %d)" % rc4)
+    check(not os.path.exists(out4 + ".parts"), "and its copy is gone")
+    if rc4 == 0 and os.path.isfile(out):
+        rc, txt = tool("--same-planes", out, out4)
+        print(txt, end="")
+        check(rc == 0, "to the same planes")
+    else:
+        print(log[-6000:])
+
+    # 4. a rule naming another file is refused, nothing written
     other = os.path.join(work, "other.gguf")
     mk.model(other, EVERY, EVERY_EMBD)
     out3 = os.path.join(work, "wrong.rad")
