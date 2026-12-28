@@ -4,11 +4,35 @@
 
 The pack ported from Radiance 2.12.1 to Radiance 2.13.0 (commit fdf733d9, plugin ABI 53), and Qwen4
 GGUFs added. The 2.11.0 and 2.12.1 ports below were never released, so
-this entry follows from 2.10.1-r0.1.0 through them. **Nothing here was measured on a card: no
-speed, no fidelity, no served token.** It was built and its host tests run against an SDK
+this entry follows from 2.10.1-r0.1.0 through them. It was built and its host tests run against an SDK
 installed from a source build of the unmodified v2.13.0 tree (gfx1201, FFmpeg off), because no
 stock 2.13.0 image was at hand; `tools/build.sh` still takes the SDK from the stock image by
 default, and a build against that image is the one to release.
+
+### Measured on a card
+
+Qwen4-35B-A3B UD-Q4_K_XL, one R9700, 2026-12-23, the pack at e92f8415 on the source build above laid
+over the 2.12.0 release image, against the fork build the pack's code comes from (README source [6]):
+
+- **Same output.** Greedy text and top-10 logprobs bit-equal at 1024 of 1024 positions (16 prompts x 64
+  tokens), with both builds on the same kernel paths and with each as it ships; also with
+  `RADIANCE_GGML_CHAIN=1` and with MTP at 2 drafts, against the pack without them.
+- **Same speed.** Decode 111.9 / 112.1 tok/s against 112.2 / 112.0; prefill at 16K tokens 7161 / 7193
+  against 7205 / 7197.
+- **Chained:** 118.5 tok/s against the fork's 121.6, one server each. The fork also chains two of
+  stock's own rows. **MTP with 2 drafts:** 118.8 against 118.9, one server each.
+- The container was written by stock `rad-convert` with the importer below, and holds the plane bytes of
+  the fork's container in all 21,815 weights both name (six names differ: the MTP block's down and
+  inject matrices are fused in one container and apart in the other).
+
+### Not measured on 2.13.0
+
+- **Mistral-7B and Llama-3.2-1B** (`gguf_exact`): no speed, no fidelity, no served token. On the host,
+  `rad-convert` 2.13.0 with the pack writes the plane bytes of the containers measured on 2.10.1
+  (README source [8]).
+- Any comparison with llama.cpp or with a native container on this release; the KL of the Qwen4 rows.
+- The official image `stilldeadcode/radiance:2.13.0`: neither a build against its SDK nor a run on it.
+- More than one request at a time, contexts beyond 16K tokens of prompt, Qwen3.8-Flash-Next, qwen3.
 
 ### Added
 
@@ -53,9 +77,8 @@ default, and a build against that image is the one to release.
   it calls a quantiser (`core/format/quantise.cpp`), so no plugin is reached for such a tensor.
   The pack's card kernels read q1_0 and q2_0; those files still need a converter change upstream
   or the fork.
-- **Not done on a card:** no container written through the importer has been served. The planes
-  are held to the file's bytes on the host; that the kernels then read them as they read the
-  fork's containers is expected (same plane layout, same kernels) and not yet seen.
+- **On a card** the importer's q4_K, q5_K, q6_K, q8_0 and iq4_nl planes have been served (Qwen4, above).
+  Its other 14 types are held to the file's bytes on the host only.
 
 ### Changed
 
@@ -80,6 +103,14 @@ default, and a build against that image is the one to release.
 
 ### Not changed, but relevant
 
+- **This release is for 2.13.0 only, and the next Radiance release needs more than a rebuild.** Upstream has
+  accepted a reader for llama and gemma3 GGUFs
+  ([#1746](https://codeberg.org/StillDeadcode/radiance/pulls/1746)), which gives the file's tensors the
+  model release's names whatever the container's stamp. `gguf_exact` asks for llama.cpp's names: with a
+  `rad-convert` built from that pull request it stops at `blk.0.attn_qkv.part0.weight` on
+  Llama-3.2-1B and writes nothing.
+- The wrapper's messages about SentencePiece vocabularies ("BPE over single characters") describe
+  Radiance before 2.12.0. Stock has derived the merges from the pieces' scores since then (#1559).
 - 2.13.0 changes no GGUF kernel row, no GGUF op schema and nothing in libquant. Stock
   `rad-convert` 2.13.0 still imports only q8_0, q4_K, q6_K, q5_1 and iq2_xxs as planes without a
   recipe.
