@@ -13,7 +13,7 @@ foreach(p gguf_exact gguf_exact_qwen4 ggx_host ggx_r4d ggx_import)
   endif()
 endforeach()
 
-# The converter wrapper: its GGUF reader, the Llama 3 recovery, the refusals (small GGUFs written by
+# The converter wrapper: its GGUF reader, the importer rule, the refusals (small GGUFs written by
 # the test; standard library only).
 find_package(Python3 3.8 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
@@ -61,8 +61,8 @@ else()
 endif()
 
 # gguf_exact_qwen4's graph over the fake engine of Radiance's own tests (tests/arch_fakes.h), which
-# the SDK does not carry: built only where GGUF_PACK_RADIANCE_SRC names a 2.13.0 source checkout.
-set(GGUF_PACK_RADIANCE_SRC "" CACHE PATH "a Radiance 2.13.0 source tree, for the graph lint tests")
+# the SDK does not carry: built only where GGUF_PACK_RADIANCE_SRC names a 2.14.0 source checkout.
+set(GGUF_PACK_RADIANCE_SRC "" CACHE PATH "a Radiance 2.14.0 source tree, for the graph lint tests")
 if(GGUF_PACK_RADIANCE_SRC)
   add_executable(qwen4_graph_test ${PACK_SRC}/tests/graph/qwen4_graph_test.cpp
                  ${PACK_LQ_SOURCES} ${PACK_LQ}/lq_ggml_dequant.cpp)

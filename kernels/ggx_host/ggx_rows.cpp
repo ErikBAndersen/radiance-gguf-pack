@@ -1,10 +1,11 @@
 /* ggx_rows.cpp -- ggx_host, the pack's host kernel library: gemm_nt_ggml, logits_gemm_ggml,
- * embed_lookup_ggml and moe_gemm_ggml for the llama.cpp block types stock 2.13.0 cannot rebuild from
- * their planes.
+ * embed_lookup_ggml and moe_gemm_ggml for the llama.cpp block types stock cannot rebuild from their
+ * planes, and q4_K and q5_1.
  *
  * The ops are stock's own (abi/rad_op_schemas.h); this library adds rows under them, constrained
- * to the types below, so stock libavx keeps every type it serves and a file in one of these types
- * reaches these rows. The kernels are stock libref's ref_ggml.cpp unchanged (pack/vendor/libref);
+ * to the types below, so stock libavx keeps every other type it serves and a file in one of these
+ * types reaches these rows. Since 2.14.0 stock reads q4_K and q5_1 too; its sums run in another
+ * order, so these rows keep both and their outputs stay what they were. The kernels are stock libref's ref_ggml.cpp unchanged (pack/vendor/libref);
  * what changes is the libquant they are compiled with: the series' K1 (48b1f031), whose pack_of and
  * dequant_of cover these types, so the layout hook rebuilds their native blocks from the planes
  * stock rad-convert imported and every weight value is llama.cpp's dequantize_row_<type>.
@@ -96,8 +97,8 @@ static int ggx_embed_packed(const RadArgs* a, RadStream) {
 
 namespace {
 
-/* The types K1's libquant packs and stock's does not (stock: q8_0 q5_K q6_K iq4_nl iq2_xxs
- * iq3_xxs iq1_s). */
+/* The types K1's libquant packs and stock's does not (stock 2.14.0: q8_0 q4_K q5_K q6_K q5_1 iq4_nl
+ * iq2_xxs iq3_xxs iq1_s), and q4_K and q5_1 (above). */
 #define GGX_TYPES "q4_0 q4_1 q5_0 q5_1 q4_K q2_K q3_K iq4_xs iq2_xs iq2_s iq3_s iq1_m q2_0 q1_0"
 
 const RadConstraint cTypes[] = { RAD_CIN("type", GGX_TYPES) };
@@ -131,8 +132,7 @@ const RadKernelInfo kKernels[] = {
 
 const RadPluginInfo kInfo = {
     RAD_PLUGIN_KERNEL, "ggx_host", GGUF_PACK_VERSION,
-    "the radiance-gguf pack's host rows for llama.cpp block types stock 2.13.0 does not rebuild "
-    "(" GGX_TYPES ")",
+    "the radiance-gguf pack's host rows for llama.cpp block types (" GGX_TYPES ")",
     "host"
 };
 

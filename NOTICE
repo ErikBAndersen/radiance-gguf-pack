@@ -3,7 +3,7 @@ Copyright 2026 Erik Andersen
 
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
-Out-of-tree plugins that let unmodified stock Radiance 2.13.0 (plugin ABI 53) serve a llama.cpp
+Out-of-tree plugins that let unmodified stock Radiance 2.14.0 (plugin ABI 54) serve a llama.cpp
 GGUF from its own blocks. It builds on software from the following projects.
 
 Radiance
@@ -17,23 +17,23 @@ Most of this pack is Radiance code, used under its licence:
 
 - vendor/radiance/arch/ (rad_linear.h, rad_ggml.h, rad_block_attn_q.h, rad_block_mlp_q.h,
   rad_block_gdn_q.h, rad_block_hc.h, rad_block_moe_q.h, rad_block_dflash2.h,
-  rad_block_dflash_common.h): Radiance 2.13.0's arch/common headers, with the changes listed in
+  rad_block_dflash_common.h): Radiance 2.14.0's arch/common headers, with the changes listed in
   radiance-target.json.
-- vendor/libr4d/: Radiance 2.13.0's libr4d GGUF block family and the internal headers it needs
+- vendor/libr4d/: Radiance 2.14.0's libr4d GGUF block family and the internal headers it needs
   (libr4d/, kernelcommon/), with the changes listed in radiance-target.json.
-- vendor/libref/: Radiance 2.13.0's libref GGUF block kernels, unchanged.
+- vendor/libref/: Radiance 2.14.0's libref GGUF block kernels, unchanged.
 - vendor/libquant/: Radiance's libquant GGUF block definitions, with the changes listed in
   radiance-target.json (see also "ggml" below).
 - arch/gguf_exact/gguf_exact.cpp: derived from Radiance's arch/qwen3 (as extended in the
   author's fork) and the plugin ABI's reference architectures.
-- arch/gguf_exact_qwen4/: Radiance 2.13.0's arch/qwen4exp_fp8, with the changes listed in
+- arch/gguf_exact_qwen4/: Radiance 2.14.0's arch/qwen4exp_fp8, with the changes listed in
   radiance-target.json.
 - tests/graph/qwen4_graph_test.cpp: derived from Radiance's tests of that plugin as extended in the
   author's fork.
 - kernels/ggx_r4d/ and kernels/ggx_host/: row tables and exports written after Radiance's libr4d
   and libref registries.
 
-Radiance's own NOTICE, the file NOTICE of its tag v2.13.0 (the stock image ships it as
+Radiance's own NOTICE, the file NOTICE of its tag v2.14.0 (the stock image ships it as
 /opt/radiance/share/doc/radiance/NOTICE), is reproduced unchanged in LICENSES/NOTICE-radiance.
 
 The changes to Radiance's files in this pack were written by Erik Andersen (the "series" commits
