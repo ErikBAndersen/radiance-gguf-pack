@@ -1,12 +1,11 @@
 # radiance-gguf-pack: run a llama.cpp GGUF as it is on stock Radiance
 
 > DRAFT, unreleased: 2.13.0-r0.1.0 (for Radiance 2.13.0, plugin ABI 53, the pack's release 0.1.0).
-> **Nothing in this draft was measured on a card.** Every figure below was measured on Radiance
-> 2.10.1 with release 2.10.1-r0.1.0 and names its source; none was measured on 2.13.0, 2.12.1 or
-> 2.11.0's port. (The unreleased 2.11.0 port gave the same greedy text as 2.10.1 on the card on
-> 2026-12-19, and decoded 10-12% slower: stock 2.11.0's chained-launch room cap, since removing the
-> cap gave back 2.10.1's speed. 2.12.1 and 2.13.0 no longer have that cap; their decode speed with
-> the pack is not measured yet.)
+> **On a card, only Qwen4-35B-A3B has been measured on 2.13.0** (2026-12-23). The Mistral-7B and
+> Llama-3.2-1B figures below are from Radiance 2.10.1 with release 2.10.1-r0.1.0; on 2.13.0 those two
+> files have been converted and checked on the host, not served. The plugins were built against a source
+> build of the unmodified 2.13.0 tree, and the card run used that build too; neither has been
+> repeated with the official image `stilldeadcode/radiance:2.13.0`.
 
 These are plugins for **unmodified stock [Radiance](https://codeberg.org/StillDeadcode/radiance)
 2.13.0** (`stilldeadcode/radiance:2.13.0`, plugin ABI 53) on an AMD RDNA4 card (gfx1201). You mount
@@ -18,8 +17,11 @@ engine.
 Radiance's own advice is to convert the model's original BF16 release with one of its recipes
 (IQ8R, IQR-V4, ...). Those encodings are what Radiance is built to serve fastest, and
 [docs/IQR.md](https://codeberg.org/StillDeadcode/radiance/src/branch/main/docs/IQR.md) compares
-each recipe with "the GGUF at that size". Upstream does not serve GGUF blocks in mainline. This
-pack does so out of tree, through the plugin interface upstream documents for other formats
+each recipe with "the GGUF at that size". Stock Radiance reads GGUFs too: `rad-convert` turns them into
+its own encodings with a recipe, and a few of its plugins serve GGUF blocks of their models
+([docs/ARCHITECTURES.md](https://codeberg.org/StillDeadcode/radiance/src/branch/main/docs/ARCHITECTURES.md)).
+This pack serves whole files as stored for the model families below, out of tree, through the plugin
+interface upstream documents for other formats
 ([docs/PLUGIN.md](https://codeberg.org/StillDeadcode/radiance/src/branch/main/docs/PLUGIN.md)).
 
 If you have the BF16 release and a recipe for your model, use that. This pack is for the other
@@ -36,14 +38,54 @@ cases.
 
 ## Results: one R9700 (gfx1201), one table per file
 
-**These tables were measured on stock Radiance 2.10.1 with release 2.10.1-r0.1.0 (plugin ABI 51).
-Card results for 2.13.0 (speed and fidelity, same method) are pending; no 2.13.0 figure is given
-here.**
-
 Decode is greedy, 256 tokens, one request at a time. Each server is started fresh and its first
-request is discarded; arms alternate. Fidelity is measured over 16 prompts x 64 tokens,
-teacher-forced on the same token ids, top-10 logprobs (KL over the shared top-10 plus one bucket
-for the rest, a lower bound).
+request is discarded; arms alternate. Two values are two servers.
+
+### On Radiance 2.13.0
+
+**Qwen4-35B-A3B UD-Q4_K_XL** (unsloth's split GGUF, sha256 `df7f699d...9421e6`, with the n-gram table's
+own GGUF, `0d6fdae2...4e31ec`)
+
+| row | weights | decode tok/s | prefill 4K, 16K tok/s | output | source |
+|---|---|---|---|---|---|
+| **stock Radiance 2.13.0 + this pack** | the GGUF, as stored | **111.9 / 112.1** | 7356, 7161 / 7363, 7193 | bit-equal to the fork build's (1024/1024) | [6] |
+| the same, `RADIANCE_GGML_CHAIN=1` | the GGUF, as stored | 118.5 (one server) | 7280, 7136 | bit-equal to the row above (1024/1024) | [6] |
+| the same, MTP with 2 drafts, not chained | the GGUF, as stored | 118.8 (one server) | not measured | bit-equal to the first row (1024/1024) | [6] |
+| the fork build the pack's code comes from, on 2.13.0 | the GGUF, as stored | 112.2 / 112.0 | 7390, 7205 / 7388, 7197 | (reference) | [6] |
+
+The rows below are from an earlier session (2026-12-17, Radiance 2.10.1) on the same file, on another
+R9700. Compare the rows of one table with each other, not one table with the other: no llama.cpp or
+native row has been measured beside the pack on 2.13.0.
+
+| row | weights | decode tok/s | prefill 4K, 16K tok/s | KL from an F32 run of the GGUF, top-1 | source |
+|---|---|---|---|---|---|
+| llama.cpp HIP (1f48d0c2), f16 KV | the GGUF | 62.5 / 62.5 | 2877, 3181 / 2850, 3140 | 0.0529, 93.7% (with bf16 KV) | [7] |
+| llama.cpp Vulkan (3a4d3041), f16 KV | the GGUF | 80.7 / 87.0 | 2302, 2895 / 2798, 3003 | 0.0461, 93.9% (with bf16 KV) | [7] |
+| the fork build, on 2.10.1 | the GGUF, as stored | 107.9 / 107.7 | 7290, 7123 / 7300, 7115 | 0.0511, 93.4% | [7] |
+| Radiance, native 4-bit (IQ4R-V4) from BF16 (no pack) | re-quantised | 157.6 / 157.5 | 11155, 10996 / 11179, 10995 | 0.0936, 89.5% | [7] |
+
+How to read this:
+
+- The pack gives the fork build's greedy text and top-10 logprobs bit for bit, over 16 prompts x 64
+  tokens, both with the two builds on the same kernel paths and with each as it ships [6].
+- The KL column was not measured on 2.13.0. On 2.10.1 the fork build is at parity with llama.cpp HIP (0.965
+  times its KL, 95% interval 0.801 to 1.172), and llama.cpp's own two backends differ by as much [7].
+- The native 4-bit row is 1.4 times as fast as the exact rows. Its KL is not a verdict on it: the
+  reference is this GGUF's own weights, whose rounding every row that runs the file shares and the
+  native container, made from the BF16 release, does not.
+- "Stock Radiance 2.13.0" is here a source build of the unmodified tree (fdf733d9, gfx1201, FFmpeg
+  off) laid over the 2.12.0 release image, not the official 2.13.0 image.
+
+**Mistral-7B and Llama-3.2-1B: not measured on 2.13.0 yet.** What is known without a card: stock
+`rad-convert` 2.13.0 with this pack writes the same weight bytes, plane for plane, as the containers
+measured below (227 and 115 weights, none different), and they are the GGUFs' own blocks [8].
+
+### On Radiance 2.10.1, with release 2.10.1-r0.1.0 (plugin ABI 51)
+
+Fidelity here is measured over 16 prompts x 64 tokens, teacher-forced on the same token ids, top-10
+logprobs (KL over the shared top-10 plus one bucket for the rest, a lower bound). Do not carry the
+speeds over to 2.13.0: stock's own kernels and launch rules changed in between. (An unreleased port to
+2.11.0 decoded these two files 10-12% slower because of a cap on chained launches that 2.12.0 removed.)
 
 **Mistral-7B-Instruct-v0.3 Q4_K_M** ([bartowski/Mistral-7B-Instruct-v0.3-GGUF](https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF)
 at 61fd4167, sha256 `1270d22c...e562b6`)
@@ -80,8 +122,9 @@ How to read this:
   e98236e8) [4]. The containers stock `rad-convert` writes through this pack hold the same weight
   bytes as that build's, plane for plane [5].
 
-Sources: the raw logs are published beside the release as
-`radiance-gguf-pack-2.10.1-r0.1.0-logs.tar.gz` (the 2.10.1 release); the paths below are inside it.
+Sources: the raw logs of [1] to [5] are published beside the 2.10.1 release as
+`radiance-gguf-pack-2.10.1-r0.1.0-logs.tar.gz`, and the paths below are inside it. Those of [6] to [8]
+are to be published the same way with this release.
 
 1. `radiance-gguf/v210/gllama/card7/RESULTS.md`: the fork build's own runs; output with and
    without `RADIANCE_DS41_CHAIN=1` on an earlier fork build in queue gllama7a
@@ -97,6 +140,15 @@ Sources: the raw logs are published beside the release as
    (cmp_engines.py `--force`), kernel selection in `card/*-server.log`.
 5. `radiance-gguf/pack/host/`: `host-tests.log`, `planes-*.txt` (`rad-info --planes` of both
    containers, each plane's bytes hashed and compared by name).
+6. `radiance-gguf/packq4/card/RESULTS.md`, queue packq4 (2026-12-23, this pack at e92f8415): speed in
+   `card/*-speed.txt` (medians of 3), identity from `card/*-ident.json` (ident.py, 16 prompts x 64
+   tokens), kernel selection in `card/*-server.log`, the conversion in `card/convert.log`. bf16 KV,
+   32K context, one sequence. Both containers hold the same plane bytes in 21,815 weights
+   (`card/planes.txt`); six more names differ because the two builds store the MTP block's
+   down and inject matrices fused or apart.
+7. `radiance-gguf/table/QWEN4-UDQ4KXL.md` (2026-12-17): the method, every engine's rows, and the
+   intervals of the KL (2,400 positions of code, agent, chat, prose and non-English text).
+8. `radiance-gguf/pack213/host/` (2026-12-27, no card): `conv-*.log`, `planes-*.txt`.
 
 Reproduce one row (the stock image, this pack, one card):
 
@@ -139,9 +191,11 @@ for Radiance 2.10.1 (ABI 51) use release 2.10.1-r0.1.0.
 `examples/serve-docker.sh PACK_DIR MODELS_DIR CONTAINER.rad [PORT]` runs the stock image with the
 pack mounted, on one card, bound to 127.0.0.1. It sets `RADIANCE_DS41_CHAIN=1`, which lets the
 GGUF decode kernels chain with the rest of the step. The output is bit-identical with and without
-it: greedy text and top-10 logprobs equal at 1024 of 1024 positions on both models, re-checked on
-this release [4] (first seen on an earlier fork build [1]). Decode measured 114.8 tok/s with it
-against 109.4 without on Mistral-7B, and 447.7 against 406.8 on Llama-3.2-1B [4].
+it: greedy text and top-10 logprobs equal at 1024 of 1024 positions on Mistral-7B and Llama-3.2-1B
+with release 2.10.1-r0.1.0 [4] (first seen on an earlier fork build [1]). There decode measured 114.8
+tok/s with it against 109.4 without on Mistral-7B, and 447.7 against 406.8 on Llama-3.2-1B [4]. On
+2.13.0 it has not been measured. For Qwen4 the measured setting is another one, `RADIANCE_GGML_CHAIN=1`
+(see "Qwen4" below); the script does not set it.
 
 ## Convert
 
@@ -158,9 +212,12 @@ stock `rad-convert` does not take from the file:
   planes by itself. For a file with any other block type the pack's importer handles, the wrapper
   adds the recipe rule `--quant '*=ggx:src=FILE.gguf'` (see "The importer" below). Tensors of a
   type neither can take are refused by name.
-- SentencePiece vocabularies without merges (Mistral v0.3, for one). Stock Radiance's GGUF
-  vocabulary reader builds them with no merges and tokenises wrongly, so the wrapper asks for the model's `tokenizer.json`, or for
-  `--allow-spm-as-bpe` if your client sends token ids.
+- SentencePiece vocabularies without merges (Mistral v0.3, for one). The wrapper asks for the model's
+  `tokenizer.json`, or for `--allow-spm-as-bpe`. It was written when stock Radiance read such a
+  vocabulary with no merges and tokenised it wrongly, and its messages still say so. Since 2.12.0 stock
+  derives the merges from the pieces' scores
+  ([#1559](https://codeberg.org/StillDeadcode/radiance/pulls/1559)), also under `--allow-spm-as-bpe`
+  [8]. The `tokenizer.json` stays the advice here until the two have been compared through the pack.
 
 It runs `rad-convert` in the stock image (`--docker`, the default) or from your PATH (`--local`).
 
@@ -188,7 +245,10 @@ and a weight whose rows differ is refused by name. It is the pattern
   the same planes stock does (the host tests compare the two containers plane for plane).
 - **Not covered:** q1_0, q2_0, tq1_0, tq2_0, mxfp4, nvfp4. Stock `rad-convert` 2.13.0 has no
   dequantiser for them, and it reads a weight's values before it calls any quantiser, so no plugin
-  is reached; these need a change in Radiance's converter. f16 matrices are not block-coded and
+  is reached; these need a change in Radiance's converter. Upstream has accepted that change for q1_0,
+  tq1_0, tq2_0 and mxfp4 ([#1744](https://codeberg.org/StillDeadcode/radiance/pulls/1744)) and q2_0
+  ([#1747](https://codeberg.org/StillDeadcode/radiance/pulls/1747)); no release has it yet, and the
+  importer does not take these types yet. f16 matrices are not block-coded and
   are not the importer's.
 - **Splits.** Name the first part; the importer opens the others beside it. A later part is refused
   by name. A path with a comma cannot be written in a rule.
@@ -197,12 +257,14 @@ and a weight whose rows differ is refused by name. It is the pattern
   an error, so a block tensor the importer cannot take stops the conversion; nothing is quantised
   behind your back.
 - Conversion through the rule is slower than stock's own import: `rad-convert` dequantises every
-  row first. It was tested on the host only (synthetic files of every type; see CHANGELOG for
-  what was run); no container written this way has been served on a card yet.
+  row first.
+- **What has been served on a card:** the Qwen4 container of [6], whose q4_K, q5_K, q6_K, q8_0 and
+  iq4_nl blocks the importer wrote. The other 14 types were tested on the host only (synthetic files
+  of every type; see CHANGELOG for what was run).
 
 ## Qwen4 (`qwen4exp`) files
 
-New in this draft, **checked on the host only**: `gguf_exact_qwen4` is stock's `qwen4exp_fp8`
+New in this release: `gguf_exact_qwen4` is stock's `qwen4exp_fp8`
 plugin with the reading of a GGUF's own blocks added. It claims `qwen4exp` containers stamped
 `gguf_exact`; every other Qwen4 container still goes to stock's plugin.
 
@@ -224,21 +286,23 @@ python3 $P/tools/gguf-exact-convert.py --plugins $P \
   moves the input instead, with an op of the pack's own (`unit_transpose`).
 - **Cast to bf16:** a few small matrices the graph reads as floats (`*_hc_down`, `*_hc_up`,
   `*_hc_inject`, `mtp.fc_*`, `ssm_ab`, `ple_conv`, `qsa_qk`). The convert log lists them.
-- **MTP drafting** (`num-speculative-tokens`) uses the file's own block; `--no-mtp` leaves it out.
-- **`RADIANCE_GGML_CHAIN=1`** lets the GGUF rows of both bands chain with the step. The author's fork
-  measured decode 111.0 -> 114.3 tok/s with it on Radiance 2.11.0, together with a change to a stock
-  row that the pack cannot make. With the pack it is not measured.
+- **MTP drafting** (`num-speculative-tokens`) uses the file's own block; `--no-mtp` leaves it out. With
+  2 drafts decode measured 118.8 tok/s against 112 without, with the same text [6].
+- **`RADIANCE_GGML_CHAIN=1`** lets the GGUF rows of both bands chain with the step: decode 118.5 tok/s
+  against 112, bit-identical output [6]. It is off by default; set it in the container's environment.
+  The fork build, which also chains two of stock's own rows, measured 121.6. Each chained figure
+  is one server. Chaining and MTP together have not been measured.
 
-What was checked, without a card: every one of the 21,180 block weights stock `rad-convert` + the pack
-wrote from Qwen4-35B-A3B UD-Q4_K_XL is the file's block bytes, and stock's `rad-kbench --graph`
-declares the same ops with the same parameters as the author's fork on the same container. **No Qwen4
-token has been served by the pack yet, and there is no speed figure.**
+What was checked: every one of the 21,180 block weights stock `rad-convert` + the pack wrote from
+Qwen4-35B-A3B UD-Q4_K_XL is the file's block bytes; stock's `rad-kbench --graph` declares the same ops
+with the same parameters as the author's fork on the same container; and on the card the output is the
+fork's, bit for bit [6]. Qwen3.8-Flash-Next has the same architecture but has not been served with the pack.
 
 ## Limits
 
 - **Block types:** q8_0, q4_K, q6_K, q5_1 and iq2_xxs are imported by stock `rad-convert` 2.13.0
   itself; q4_0, q4_1, q5_0, q2_K, q3_K, q5_K, iq4_nl, iq4_xs, iq2_xs, iq2_s, iq3_xxs, iq3_s, iq1_s
-  and iq1_m go through the pack's importer rule (new in this draft, host-tested only). f32 and bf16
+  and iq1_m go through the pack's importer rule (new in this release; served on a card so far: q5_K and iq4_nl). f32 and bf16
   tensors are kept. q1_0, q2_0, tq1_0, tq2_0, mxfp4 and f16 matrices are refused by tensor name:
   the card kernels read q1_0 and q2_0, but stock's converter cannot read those files.
 - **Architectures:** llama.cpp's `llama` (Llama 3.x, Mistral), `qwen3` (dense) and `qwen4exp`
@@ -249,14 +313,15 @@ token has been served by the pack yet, and there is no speed figure.**
   refused, not silently converted.
 - **Speed:** exact serving can be slower than a native container. On Mistral-7B, native 4-bit
   without calibration decodes at 141.4 tok/s [2] against 114.8 for the exact GGUF [4] (separate
-  sessions; llama.cpp gave 104.3 and 104.9 in them). Only
-  one-request decode has been measured. Prefill, batching and long context have not.
+  sessions; llama.cpp gave 104.3 and 104.9 in them). On Qwen4-35B-A3B it is 157.6 [7] against 112 [6].
+  Prefill has been measured for Qwen4 only, up to 16K tokens. More than one request at a time and
+  longer contexts have not been measured.
 - **Hardware:** gfx1201 (RDNA4), one card (`tp: 1`). The kernel library declines other cards. The
   host library serves the same types on the CPU backend, slowly.
 - **Selection:** with the pack mounted ahead of the image's directory, its kernel library comes
   before stock's for the GGUF block ops on the card. In [4] it served 322 op bands of Mistral-7B's
-  graph and 162 of Llama-3.2-1B's (stock libr4d and libgeneric served the rest), and the output
-  matched the fork build bit for bit. Stock's own GGUF containers would get it first too; that has
+  graph and 162 of Llama-3.2-1B's, and in [6] 522 of Qwen4-35B-A3B's (stock libr4d and libgeneric
+  served the rest), and the output matched the fork build bit for bit. Stock's own GGUF containers would get it first too; that has
   not been tested. A `kernels:` list without `ggx_r4d` keeps stock's rows.
 
 ## Build from source
