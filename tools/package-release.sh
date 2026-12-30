@@ -23,13 +23,14 @@ grep -q 'build rc=0' "$B/build.rc" && ! grep -q 'ctest rc=[1-9]' "$B/build.rc" \
 mkdir -p "$DIST"; DIST=$(cd "$DIST" && pwd)
 STAGE=$(mktemp -d); trap 'rm -rf "$STAGE"' EXIT
 R=$STAGE/$NAME
-mkdir -p "$R/architectures" "$R/kernels" "$R/quantizers" "$R/tools" "$R/examples" "$R/LICENSES"
+mkdir -p "$R/architectures" "$R/kernels" "$R/quantizers" "$R/tools" "$R/examples" "$R/docs" "$R/LICENSES"
 cp "$H/architectures/gguf_exact.so" "$H/architectures/gguf_exact_qwen4.so" "$R/architectures/"
 cp "$H/kernels/ggx_r4d.so" "$H/kernels/ggx_host.so" "$R/kernels/"
 cp "$H/quantizers/ggx_import.so" "$R/quantizers/"
 cp "$PACK/tools/gguf-exact-convert.py" "$R/tools/"
 cp "$PACK/examples/serve-docker.sh" "$R/examples/"
 cp "$PACK/README.md" "$PACK/CHANGELOG.md" "$PACK/LICENSE" "$PACK/NOTICE" "$PACK/radiance-target.json" "$R/"
+cp "$PACK/docs/RESULTS.md" "$R/docs/"
 cp "$PACK/LICENSES/"* "$R/LICENSES/"
 COMMIT=$(git -C "$PACK" rev-parse --short=8 HEAD 2>/dev/null || echo unknown)
 DIRTY=$(git -C "$PACK" status --porcelain -- . 2>/dev/null | head -1)

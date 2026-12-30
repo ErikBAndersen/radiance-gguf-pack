@@ -12,10 +12,9 @@
 #       /srv/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf -o /srv/models/llama-3.2-1b-q4_k_m.exact.rad
 #   RADIANCE_API_KEY=... $P/examples/serve-docker.sh $P /srv/models llama-3.2-1b-q4_k_m.exact.rad 8000
 #
-# RADIANCE_DS41_CHAIN=1 (set below) lets the GGUF decode GEMVs chain with the step's other launches
-# (stock libr4d's opt-in for these rows, which this pack's rows follow). The output is bit-identical
-# with and without it, re-checked on this release; on Mistral-7B Q4_K_M decode measured 114.8 tok/s
-# against 109.4 without (README, source [4]). The port is bound to 127.0.0.1.
+# RADIANCE_DS41_CHAIN=1 and RADIANCE_GGML_CHAIN=1 (set below) let the GGUF kernels start back to back with the
+# step's other launches. The output is bit-identical with and without them; decode is 5 to 11 % faster on the files
+# measured (docs/RESULTS.md). The port is bound to 127.0.0.1.
 set -eu
 PACK=$(cd "${1:?usage: serve-docker.sh PACK_DIR MODELS_DIR CONTAINER.rad [PORT]}" && pwd)
 MODELS=$(cd "${2:?models directory}" && pwd)
@@ -49,5 +48,5 @@ docker run --rm --init --name "radiance-gguf-$PORT" \
   --security-opt seccomp=unconfined --ulimit memlock=-1 \
   -p "127.0.0.1:$PORT:8000" \
   -v "$PACK:/plugins:ro" -v "$MODELS:/models:ro" -v "$CFG:/cfg:ro" \
-  -e RADIANCE_DS41_CHAIN=1 -e RADIANCE_API_KEY \
+  -e RADIANCE_DS41_CHAIN=1 -e RADIANCE_GGML_CHAIN=1 -e RADIANCE_API_KEY \
   "$IMAGE" --config /cfg/serve.yaml

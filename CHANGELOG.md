@@ -2,12 +2,22 @@
 
 ## 2.14.0-r0.1.0 (DRAFT, unreleased)
 
-The pack ported from Radiance 2.13.0 to Radiance 2.14.0 (commit 9de96b5f, plugin ABI 54). The 2.13.0 draft
-below was never released, so this entry follows from 2.10.1-r0.1.0 through it. **Nothing here was measured
-on a card.** It was built and its host tests run against an SDK installed from a source build of the unmodified
-2.14.0 tree (gfx1201), on the CPU only. Llama-3.2-1B and Mistral-7B Q4_K_M were converted by its `rad-convert`
-with the pack, and all 82 and 162 block weights hold the GGUF's bytes. A build against the stock image's SDK
-(`tools/build.sh`) is the one to release.
+The pack for Radiance 2.14.0 (commit 9de96b5f, plugin ABI 54). It is the first release since 2.10.1-r0.1.0. The ports to
+2.11.0, 2.12.1 and 2.13.0 in between were never released, so what is new here is this entry and the 2.13.0 draft below:
+**Qwen4 GGUFs, all 21 block types the pack has kernels for (before: only those stock `rad-convert` imports), and files written by a
+current llama.cpp.**
+
+### Measured on a card
+
+Mistral-7B-Instruct-v0.3 and Llama-3.2-1B-Instruct Q4_K_M, one R9700, 2026-12-28, against llama.cpp HIP 1f48d0c2d
+(docs/RESULTS.md):
+
+- **Faster than llama.cpp on the same file:** 114.6 / 114.5 tok/s against 105.1 / 105.0 (1.09x), and 452.8 / 453.5 against
+  339.6 / 336.8 (1.34x).
+- **Same answers:** top-1 agreement 99.61% and 99.32%, KL 0.00028 and 0.00034 at 1024 positions. All 16 prompts split into the
+  same token ids.
+- **Same output chained and not chained,** bit for bit, on both files.
+- All 162 and 82 block weights of the two containers hold the GGUF's bytes.
 
 ### Changed
 
