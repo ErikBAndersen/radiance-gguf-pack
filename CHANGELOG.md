@@ -40,6 +40,9 @@ On the official image `stilldeadcode/radiance:2.14.0`, one R9700, 2026-12-29, ag
   `mistral` and leaves it in llama.cpp's names and row order. The 2.13.0 draft served it over all positions, as llama.cpp
   does; with the key set to 0 in a copy of the file the pack still does.
 - `gguf_exact_qwen4` rebased on 2.14.0's `qwen4exp_fp8`.
+- `examples/serve-docker.sh` runs the server as you. Since 2.14.0 the stock image runs as a user of its own, which could not read the
+  script's configuration file.
+- `tools/build.sh` also takes the FFmpeg libraries from the stock image, which stock's tools link since 2.14.0; the conversion test needs them.
 - `ggx` writes q1_0 and q2_0 too (21 block types): stock's converter decodes them since 2.14.0
   ([#1744](https://codeberg.org/StillDeadcode/radiance/pulls/1744),
   [#1747](https://codeberg.org/StillDeadcode/radiance/pulls/1747)).
