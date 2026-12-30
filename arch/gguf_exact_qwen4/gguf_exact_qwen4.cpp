@@ -583,9 +583,9 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
     m.gguf = meta_int2(meta, "qwen4exp.gguf_source", "gguf_source", 0) != 0;
     if (m.gguf)
         rad_note(b, "NOTE: this serves a GGUF's own blocks. It is meant for comparing engines on one file "
-                    "and for models that have no native container yet, and it is slower: Qwen4-35B-A3B "
-                    "decodes 112 tok/s this way and 158 from a native 4-bit container (one R9700). For "
-                    "everyday use, convert the model's BF16 release with rad-convert and a recipe.");
+                    "and for models that have no native container yet, and it is slower than a native "
+                    "4-bit container of the same model (docs/RESULTS.md of the pack has both). For everyday "
+                    "use, convert the model's BF16 release with rad-convert and a recipe.");
 
     /* arch_splits_ff: the plugin splits the routed experts' width (640 = five fp8 blocks) itself,
      * by whole blocks and parity, at any world up to the block count (including three, which 640
