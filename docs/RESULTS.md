@@ -6,7 +6,40 @@ server is started fresh and its first request is discarded; arms alternate. Two 
 
 ## On Radiance 2.14.0, with release 2.14.0-r0.1.0 (plugin ABI 54)
 
-**Mistral-7B-Instruct-v0.3 and Llama-3.2-1B-Instruct, Q4_K_M**, against llama.cpp HIP 1f48d0c2d on the same card and
+**The release test** (2026-12-29) [11]: this release's files on the official image `stilldeadcode/radiance:2.14.0`
+(sha256:4ffffc0f...ef571b2), against both backends of llama.cpp d106dbe71 (2026-12-21) on the same card and day. Tokens per
+second; "chained" is with `RADIANCE_DS41_CHAIN=1` and `RADIANCE_GGML_CHAIN=1`, as the example script sets them.
+
+| file | row | writing | reading 4K | reading 16K | writing after 16K |
+|---|---|---|---|---|---|
+| Qwen4-35B-A3B UD-Q4_K_XL | llama.cpp HIP | 62.1 / 61.7 | 2815 / 2865 | 3130 / 3070 | 55.7 / 54.4 |
+| | llama.cpp Vulkan | 74.5 / 78.8 | 2757 / 2762 | 3096 / 3099 | 81.8 / 80.1 |
+| | **pack, chained** | **120.8 / 120.6** | 7398 / 7380 | 7215 / 7209 | 116.4 / 116.1 |
+| | pack, not chained | 114.0 | 7372 | 7211 | 110.0 |
+| | pack, chained, MTP with 2 drafts | 116.4 | 7243 | 6967 | 114.6 |
+| Mistral-7B Q4_K_M | llama.cpp HIP | 104.0 / 107.1 | 2897 / 2936 | 2251 / 2328 | 77.6 / 77.5 |
+| | llama.cpp Vulkan | 110.7 / 110.5 | 2575 / 2496 | 2300 / 2307 | 81.1 / 80.1 |
+| | **pack, chained** | **114.8 / 114.8** | 4028 / 4035 | 3338 / 3336 | 83.3 / 83.2 |
+| | pack, not chained | 109.4 | 4026 | 3330 | 80.3 |
+| Llama-3.2-1B Q4_K_M | llama.cpp HIP | 347.3 / 352.7 | 14412 / 14851 | 11733 / 11788 | 249.1 / 252.8 |
+| | llama.cpp Vulkan | 329.6 / 298.9 | 10220 / 9624 | 11266 / 11256 | 268.6 / 253.5 |
+| | **pack, chained** | **445.0 / 443.8** | 25113 / 24976 | 19857 / 19795 | 81.9 / 81.9 |
+| | pack, not chained | 401.7 | 24915 | 19756 | 80.1 |
+
+- Writing is measured on a 128-token prompt. Reading is prompt tokens over the time to the first token. Each figure is the
+  median of three requests on one server. KV cache bf16 in Radiance, f16 in llama.cpp, 32K context. The Qwen4 n-gram table is in host
+  memory in both engines.
+- **Same output with and without the chain switches, and with MTP,** on every file it was tried on: 16 of 16 texts, and the
+  logprobs of all 1024 positions bit for bit. On Qwen4 it is also bit-equal to the record of the 2.13.0 draft below.
+- **Against llama.cpp HIP,** forced along its text: Mistral-7B top-1 99.61% (1020/1024), KL 0.000278; Llama-3.2-1B 99.32%
+  (1017/1024), KL 0.000335. All 16 prompts gave the same token ids. llama.cpp's Vulkan backend was timed, not compared.
+- **Weights:** the 162 and 82 block weights of the Mistral and Llama containers hold the GGUF's own bytes. The Qwen4 container equals
+  the 2.13.0 draft's in 21,813 weights; two matrices of its MTP block are stored as four in 2.14.0.
+- **Llama-3.2-1B is slow after a long prompt.** Its heads are 64 wide, and `libr4d` has no decode kernel for that width: the
+  prefill kernel (`attn_prefill_h64_gqa4_bf16kv`) serves every step. The same model from its BF16 release, on stock 2.14.0 without this pack, needs 10.0 ms more a token after 16K
+  tokens than on a short prompt. With the pack it is 9.9 ms [12].
+
+**The day before, on a source build.** Mistral-7B-Instruct-v0.3 and Llama-3.2-1B-Instruct, Q4_K_M, against llama.cpp HIP 1f48d0c2d on the same card and
 day (2026-12-28) [10]:
 
 | file | row | decode tok/s | vs llama.cpp HIP: top-1, KL |
@@ -117,7 +150,7 @@ How to read this:
   bytes as that build's, plane for plane [5].
 
 Sources: the raw logs of [1] to [5] are published beside the 2.10.1 release as
-`radiance-gguf-pack-2.10.1-r0.1.0-logs.tar.gz`, and the paths below are inside it. Those of [6] to [9]
+`radiance-gguf-pack-2.10.1-r0.1.0-logs.tar.gz`, and the paths below are inside it. Those of [6] to [12]
 are published the same way beside release 2.14.0-r0.1.0.
 
 1. `radiance-gguf/v210/gllama/card7/RESULTS.md`: the fork build's own runs; output with and
@@ -148,3 +181,7 @@ are published the same way beside release 2.14.0-r0.1.0.
    (cmp_engines.py `--force`, 1024 positions), with the method of [4].
 10. `radiance-gguf/pack214/card/RESULTS.md`, queue pack214 (2026-12-28, this release's plugins on a source build of the
    unmodified 2.14.0 tree): the method of [9].
+11. `radiance-gguf/packfinal/card/RESULTS.md`, queue packfinal (2026-12-29, this release's plugins, sha256s in
+   `card/pack-sha256.txt`, on the official 2.14.0 image): speed in `card/*-speed-r.json`, identity in `card/*-ident.json`, fidelity in
+   `card/mis-cmp.txt` and `card/l1b-cmp.txt`, conversions in `card/*-convert.log`, planes in `card/*-planes.txt`.
+12. `radiance-gguf/packfinal/l1bctx/` (2026-12-29): Llama-3.2-1B with and without the pack, two servers each.

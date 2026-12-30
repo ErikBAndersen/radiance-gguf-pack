@@ -4,17 +4,22 @@ Plugins that let **unmodified, stock [Radiance](https://codeberg.org/StillDeadco
 quantised blocks on an AMD RDNA4 card (gfx1201). You mount one directory into the stock image. There is no fork and
 nothing to rebuild.
 
-The same file and the same weights as llama.cpp, faster, with answers just as exact. One Radeon AI PRO R9700, one request at a time:
+The same file and the same weights as llama.cpp, with answers just as exact, and mostly faster. One Radeon AI PRO R9700, one request
+at a time, tokens per second. Each cell compares with the **faster** of llama.cpp's two backends for AMD cards, HIP and Vulkan:
 
-| GGUF | llama.cpp (HIP) | stock Radiance + this pack | |
+| GGUF | writing | writing after a 16K prompt | reading a 16K prompt |
 |---|---|---|---|
-| Qwen4-35B-A3B UD-Q4_K_XL | 62.5 tok/s | **112 tok/s** | **1.8x** (two sessions, see below) |
-| Llama-3.2-1B-Instruct Q4_K_M | 338 tok/s | **453 tok/s** | **1.34x** |
-| Mistral-7B-Instruct-v0.3 Q4_K_M | 105 tok/s | **115 tok/s** | **1.09x** |
+| Qwen4-35B-A3B UD-Q4_K_XL | 77 → 121 (**1.57x**) | 81 → 116 (**1.44x**) | 3,100 → 7,212 (**2.3x**) |
+| Mistral-7B-Instruct-v0.3 Q4_K_M | 111 → 115 (**1.04x**) | 81 → 83 (**1.03x**) | 2,304 → 3,337 (**1.45x**) |
+| Llama-3.2-1B-Instruct Q4_K_M | 350 → 444 (**1.27x**) | 261 → 82 (**0.31x**, slower) | 11,760 → 19,826 (**1.7x**) |
+
+The one slow cell is not the pack's doing. Llama-3.2-1B has attention heads 64 wide. For that width Radiance has a kernel for reading
+prompts but none for writing, so the reading kernel does both. Without the pack, the same model slows down by the same 10 ms a token.
+Mistral's heads are 128 wide, and so are those of the larger Llama 3 models.
 
 "Just as exact" is measured too. Forced along llama.cpp's own text, the pack picks the same next token at 99.3 to 99.6% of 1,024
-positions on the Llama and Mistral files, with a KL of 0.0003. On Qwen4 both engines were compared with a full-precision run of the
-same file, and came out equally close to it. All 16 test prompts gave the same token ids in both engines.
+positions on the Llama and Mistral files, with a KL of 0.0003. On Qwen4, llama.cpp and the engine build this pack comes from were
+both compared with a full-precision run of the same file, and came out equally close to it. All 16 test prompts gave the same token ids in both engines.
 
 ## Use a native container if you can
 
@@ -23,8 +28,10 @@ faster still:
 
 | model | this pack, the GGUF as stored | native 4-bit container |
 |---|---|---|
-| Qwen4-35B-A3B | 112 tok/s | 158 tok/s |
+| Qwen4-35B-A3B | 121 tok/s | 158 tok/s |
 | Mistral-7B-Instruct-v0.3 | 115 tok/s | 141 tok/s |
+
+(The native figures are from Radiance 2.10.1.)
 
 This pack is for the other two cases:
 
@@ -64,7 +71,7 @@ server:
 ```
 
 Set `RADIANCE_DS41_CHAIN=1` and `RADIANCE_GGML_CHAIN=1` in the container's environment too, as the example script does. They let the
-GGUF kernels start back to back: 453 against 410 tok/s on Llama-3.2-1B, 115 against 109 on Mistral-7B, 118 against 112 on Qwen4, with
+GGUF kernels start back to back: 444 against 402 tok/s on Llama-3.2-1B, 115 against 109 on Mistral-7B, 121 against 114 on Qwen4, with
 bit-identical output.
 
 ## What it serves
@@ -100,7 +107,8 @@ python3 $P/tools/gguf-exact-convert.py --plugins $P \
 
 The converter needs room beside the output for a copy of the table while it runs. Experts, attention, the tables, the head and the
 draft block are served as stored. A few small matrices the graph reads as floats are cast to bf16, and the log lists them.
-`num-speculative-tokens: 2` drafts with the file's own MTP block (119 tok/s, the same text).
+`num-speculative-tokens: 2` drafts with the file's own MTP block. The text is the same, but on this card it is no faster (116 against
+121 tok/s).
 
 ### SentencePiece files without merges
 
@@ -109,12 +117,12 @@ have the model's `tokenizer.json`, pass it with `--tokenizer`.
 
 ## What has been tested, and what has not
 
-Tested on a card on Radiance 2.14.0: the Mistral and Llama files above, against llama.cpp on the same day. The Qwen4 rows are from
-earlier sessions: the pack on Radiance 2.13.0, llama.cpp a week before it on the same file and another R9700. On 2.13.0 the pack's
-Qwen4 output was bit-identical to the engine build its code comes from.
+The files of this release were tested on 29 December 2026 on the official image `stilldeadcode/radiance:2.14.0`, with the three GGUFs
+above, against llama.cpp of 21 December (d106dbe71) on the same card and day. Every weight block in the Llama and Mistral containers holds
+the GGUF's own bytes, and the Qwen4 container matches the one checked for the 2.13.0 draft. The comparison of Qwen4 with a
+full-precision run was made on Radiance 2.10.1 and not repeated.
 
-Not measured: several requests at once, prompts beyond 16K tokens, prompt reading speed on the Llama and Mistral files, `qwen3` files and
-Qwen3.8-Flash-Next on a card.
+Not measured: several requests at once, prompts beyond 16K tokens, `qwen3` files and Qwen3.8-Flash-Next on a card.
 
 Every figure, with its method and raw logs, is in [docs/RESULTS.md](docs/RESULTS.md). What changed since the last release is in
 [CHANGELOG.md](CHANGELOG.md).
