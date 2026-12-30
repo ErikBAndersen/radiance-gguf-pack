@@ -56,6 +56,10 @@ if(Python3_Interpreter_FOUND AND EXISTS ${PACK_SDK_BIN}/rad-convert)
                    $<TARGET_FILE:ggx_import_test> ${PACK_SDK_BIN}/rad-convert
                    ${RAD_PLUGIN_OUT}:${RADIANCE_HOME})
   set_tests_properties(ggx_convert PROPERTIES LABELS "host" TIMEOUT 900)
+  # stock's tools link FFmpeg: tools/build.sh puts the image's copy here
+  if(EXISTS ${PACK_SDK_BIN}/../lib/media)
+    set_tests_properties(ggx_convert PROPERTIES ENVIRONMENT "LD_LIBRARY_PATH=${PACK_SDK_BIN}/../lib/media")
+  endif()
 else()
   message(WARNING "no python3 or no rad-convert in the SDK: the conversion test is not built")
 endif()

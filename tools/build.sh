@@ -43,6 +43,18 @@ if [ ! -f "$SDK/lib/cmake/radiance/radiance-config.cmake" ]; then
   docker rm -f "$cid" > /dev/null
   [ $rc = 0 ] && [ -f "$SDK/lib/cmake/radiance/radiance-config.cmake" ] || { echo "SDK extraction failed"; exit 1; }
 fi
+# Stock's tools link FFmpeg, which the builder image does not have. It and its codecs go into the SDK's lib/media; only the
+# test that runs stock rad-convert reads them (tests/CMakeLists.txt).
+if [ ! -d "$SDK/lib/media" ]; then
+  mkdir -p "$SDK/lib/media.part"
+  cid=$(docker create "$IMAGE") || exit 1
+  docker export "$cid" | tar -x -C "$SDK/lib/media.part" --strip-components=3 --wildcards \
+    'usr/lib/*/libav*.so.*' 'usr/lib/*/libsw*.so.*' 'usr/lib/*/libdav1d.so.*' 'usr/lib/*/libopenh264.so.*' \
+    'usr/lib/*/libwebp*.so.*' 'usr/lib/*/libsharpyuv.so.*'
+  docker rm -f "$cid" > /dev/null
+  [ -n "$(ls "$SDK/lib/media.part")" ] || { echo "no FFmpeg libraries in $IMAGE"; exit 1; }
+  mv "$SDK/lib/media.part" "$SDK/lib/media"
+fi
 
 docker rm -f "$NAME" > /dev/null 2>&1
 # shellcheck disable=SC2086
